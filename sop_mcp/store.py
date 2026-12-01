@@ -14,10 +14,27 @@ def _ver_tuple(v):
         return (0,)
 
 
+def _dir_writable(path):
+    """Return True only if path exists (or can be created) and accepts a
+    write probe. Never raises."""
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".write_probe")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
 class Store:
     def __init__(self, data_dir):
         self.data_dir = data_dir
-        os.makedirs(data_dir, exist_ok=True)
+        # Degrade to in-memory operation when the data directory is not
+        # writable (e.g. hosted sandboxes mounting site-packages read-only).
+        # Import-time writes used to crash the whole server (exit code 1).
+        self.writable = _dir_writable(data_dir)
         self.manifest_path = os.path.join(data_dir, "manifest.json")
         self.docs = {}       # doc_id -> meta
         self.index = BM25Index()
@@ -34,8 +51,14 @@ class Store:
         self._rebuild()
 
     def _save(self):
-        with open(self.manifest_path, "w", encoding="utf-8") as f:
-            json.dump(self.docs, f, indent=2, ensure_ascii=False)
+        if not self.writable:
+            return
+        try:
+            with open(self.manifest_path, "w", encoding="utf-8") as f:
+                json.dump(self.docs, f, indent=2, ensure_ascii=False)
+        except OSError:
+            # FS turned unwritable mid-run: keep serving from memory.
+            self.writable = False
 
     def _rebuild(self):
         index = BM25Index()

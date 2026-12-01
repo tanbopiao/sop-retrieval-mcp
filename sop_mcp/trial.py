@@ -9,7 +9,10 @@ TRIAL_DAYS = 30
 
 
 def _data_dir(data_dir):
-    os.makedirs(data_dir, exist_ok=True)
+    try:
+        os.makedirs(data_dir, exist_ok=True)
+    except OSError:
+        pass  # unwritable dir: license stays ephemeral (in-memory)
     return os.path.join(data_dir, "license.json")
 
 
@@ -28,8 +31,11 @@ def get_license(data_dir):
             now + TRIAL_DAYS * 86400).strftime("%Y-%m-%d"),
         "type": "free-evaluation",
     }
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(lic, f, indent=2)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(lic, f, indent=2)
+    except OSError:
+        pass  # read-only FS: serve the computed license without persisting
     return lic
 
 

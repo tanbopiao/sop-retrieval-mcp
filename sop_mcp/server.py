@@ -1,16 +1,39 @@
 """MCP server exposing SOP retrieval tools (stdio transport)."""
 import os
 import sys
+import tempfile
 
 from mcp.server.fastmcp import FastMCP
 
-from .store import Store
+from .store import Store, _dir_writable
 from . import trial
 
-DATA_DIR = os.environ.get(
-    "SOP_MCP_DATA",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"),
-)
+
+def _resolve_data_dir():
+    """Pick the first writable data directory.
+
+    Hosted sandboxes often mount the package tree read-only; the old
+    package-adjacent default then crashed the server at import time.
+    Order: SOP_MCP_DATA env -> package-adjacent data/ -> ~/.sop-mcp ->
+    system temp dir. The returned dir is always writable (or, for the
+    temp-dir last resort, the best available attempt).
+    """
+    env = os.environ.get("SOP_MCP_DATA")
+    if env:
+        return env
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates = [
+        os.path.join(here, "data"),
+        os.path.expanduser("~/.sop-mcp"),
+        os.path.join(tempfile.gettempdir(), "sop-mcp-data"),
+    ]
+    for cand in candidates:
+        if _dir_writable(cand):
+            return cand
+    return candidates[-1]
+
+
+DATA_DIR = _resolve_data_dir()
 
 mcp = FastMCP("sop-retrieval")
 store = Store(DATA_DIR)

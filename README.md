@@ -50,12 +50,14 @@ This installs the `sop-retrieval-mcp` MCP server entrypoint (stdio transport). L
 3. **Connect from any MCP client** (Claude Desktop, Cursor, etc.) with
    this configuration:
 
+   Or install from PyPI and use `uvx` (no local clone needed):
+
    ```json
    {
      "mcpServers": {
        "sop-retrieval": {
-         "command": "python",
-         "args": ["/full/path/to/this/folder/run_server.py"]
+         "command": "uvx",
+         "args": ["sop-retrieval-mcp"]
        }
      }
    }

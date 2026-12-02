@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import time
 
 from . import chunking, versions
 from .retrieval import BM25Index
@@ -37,6 +38,8 @@ class Store:
         self.writable = _dir_writable(data_dir)
         self.manifest_path = os.path.join(data_dir, "manifest.json")
         self.docs = {}       # doc_id -> meta
+        self.load_error = None   # set when the stored manifest was unreadable
+        self.last_rebuild_dropped = []  # docs dropped by the last rebuild
         self.index = BM25Index()
         self._load()
 
@@ -47,26 +50,51 @@ class Store:
                 with open(self.manifest_path, "r", encoding="utf-8") as f:
                     self.docs = json.load(f)
             except Exception:
+                # Corrupt manifest: keep the damaged file as evidence instead
+                # of silently overwriting it with an empty registry, and
+                # surface the failure so the operator can recover.
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                backup = self.manifest_path + ".corrupt-" + stamp
+                try:
+                    os.replace(self.manifest_path, backup)
+                    self.load_error = (
+                        "manifest.json was unreadable; preserved as %s; "
+                        "registry rebuilt empty, re-ingest to restore."
+                        % os.path.basename(backup)
+                    )
+                except OSError:
+                    self.load_error = (
+                        "manifest.json is unreadable and could not be "
+                        "preserved; registry rebuilt empty."
+                    )
                 self.docs = {}
         self._rebuild()
 
     def _save(self):
         if not self.writable:
             return
+        tmp_path = self.manifest_path + ".tmp"
         try:
-            with open(self.manifest_path, "w", encoding="utf-8") as f:
+            # Atomic write: a crash mid-write must never truncate the
+            # existing manifest (the old direct write was itself a source
+            # of manifest corruption).
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(self.docs, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, self.manifest_path)
         except OSError:
             # FS turned unwritable mid-run: keep serving from memory.
             self.writable = False
 
     def _rebuild(self):
         index = BM25Index()
+        dropped = []
         for doc_id, meta in list(self.docs.items()):
             path = meta["path"]
             chunks, err = chunking.build_chunks(path, doc_id)
             if err or not chunks:
-                # file moved/deleted: drop from registry
+                # file moved/deleted: drop from registry, but record it so
+                # the operator can see what silently disappeared
+                dropped.append(doc_id)
                 self.docs.pop(doc_id, None)
                 continue
             for c in chunks:
@@ -76,6 +104,7 @@ class Store:
             index.add_chunks(chunks)
             meta["chunks"] = len(chunks)
         self.index = index
+        self.last_rebuild_dropped = dropped
         self._save()
 
     # ---------- operations ----------

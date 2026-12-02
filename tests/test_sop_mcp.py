@@ -203,6 +203,39 @@ class 登记库闭环回归(unittest.TestCase):
         self.assertEqual(len(st2.list_documents()), 2)
         self.assertTrue(st2.search("temperature recorder"))
 
+    def test_manifest损坏不静默清空(self):
+        """manifest 损坏时保留损坏文件作据并报错，绝不拿空注册表覆盖。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        with open(os.path.join(self.data, "manifest.json"), "w",
+                  encoding="utf-8") as f:
+            f.write("{corrupted json!!")
+        st2 = store_mod.Store(self.data)
+        self.assertEqual(st2.docs, {})
+        self.assertTrue(st2.load_error)  # 损坏必须现形，不能无声
+        leftovers = [n for n in os.listdir(self.data)
+                     if n.startswith("manifest.json.corrupt-")]
+        self.assertEqual(len(leftovers), 1)  # 损坏文件保留可追查
+
+    def test_manifest原子写无临时残留(self):
+        """正常写入后 manifest 可加载，且不留 .tmp 中间文件。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        self.assertEqual(os.listdir(self.data), ["manifest.json"])
+        with open(os.path.join(self.data, "manifest.json"),
+                  encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)), 2)
+
+    def test_文件被删后重建记录丢弃清单(self):
+        """源文件被移走时重建会丢弃该文档，但丢弃动作必须留痕可查。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        os.remove(os.path.join(self.sops, "SOP-WH-001_Receiving.txt"))
+        st2 = store_mod.Store(self.data)  # 重建触发丢弃
+        self.assertEqual(st2.last_rebuild_dropped,
+                         ["SOP-WH-001_Receiving.txt"])
+        self.assertEqual(len(st2.list_documents()), 1)
+
 
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):

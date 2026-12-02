@@ -134,6 +134,12 @@ site — with the full works catalog and background — lives at
 | 试用有闸：先试后买，期限与状态可查 | `trial.get_license/check_trial` 30 天评估闸 |
 | 回归铁律：改动后历史用例必须全绿 | `tests/test_sop_mcp.py` 16 例五域回归＋`tests/regression.md` |
 
+## 版本记录
+
+- **0.1.3**：manifest 损坏不再被空注册表静默覆盖——损坏文件保留为 `manifest.corrupt-<时间戳>` 供追查，`load_error` 向上层报告；manifest 改为原子写（临时文件＋替换），崩溃中断写不再产生损坏；重建时因源文件缺失被丢弃的文档记入 `last_rebuild_dropped` 留痕。修复「声明与实现脱节」：注册表级静默清空与「重索引不静默覆盖」声明的冲突。
+- **0.1.2**：related_passages 改为紧邻段落并带 [文档 · 版本 · 章节 · 部件] 出处标注。
+- **0.1.1**：只读数据目录降级为内存运行，不再启动即崩。
+
 ## License
 
 MIT — see [LICENSE](LICENSE). The evaluation-period terms in SCOPE.md apply on

@@ -43,6 +43,9 @@ class Store:
         self.last_rebuild_changed = []  # docs whose disk content no longer
         # matches the sealed sha (replaced after ingest); kept out of the
         # index until re-ingested
+        self.last_rebuild_unreadable = []  # docs that exist on disk but
+        # could not be read this rebuild (permissions, transient mount,
+        # parse failure); registration kept, kept out of the index
         self.index = BM25Index()
         self._load()
 
@@ -92,14 +95,25 @@ class Store:
         index = BM25Index()
         dropped = []
         changed = []
+        unreadable = []
         for doc_id, meta in list(self.docs.items()):
             path = meta["path"]
-            chunks, err = chunking.build_chunks(path, doc_id)
-            if err or not chunks:
-                # file moved/deleted: drop from registry, but record it so
+            if not os.path.exists(path):
+                # file genuinely gone: drop from registry, but record it so
                 # the operator can see what silently disappeared
                 dropped.append(doc_id)
                 self.docs.pop(doc_id, None)
+                continue
+            chunks, err = chunking.build_chunks(path, doc_id)
+            if err or not chunks:
+                # file exists but cannot be read right now (permission
+                # tightened, transient mount, parse failure). This used to
+                # be treated as deleted: the registration was destroyed and
+                # the manifest overwritten, so a transient failure at
+                # startup wiped the whole registry. Fail closed instead:
+                # keep the registration, keep the doc out of the index,
+                # surface the state (0.1.5).
+                unreadable.append(doc_id)
                 continue
             # Integrity recheck (0.1.4): the manifest seals a sha256 per
             # document at ingest time, but the index is rebuilt from disk.
@@ -108,8 +122,16 @@ class Store:
             # silently changed — registered evidence and served content
             # diverged with zero trace. Now: refuse to index, keep the
             # original registration untouched, and surface the mismatch.
-            with open(path, "rb") as f:
-                sha_now = hashlib.sha256(f.read()).hexdigest()[:12]
+            # The recheck read is guarded (0.1.5): the file can change
+            # between the chunk build and this read (TOCTOU), and an
+            # unguarded OSError here crashed the whole Store constructor —
+            # one racy document took the server down at startup.
+            try:
+                with open(path, "rb") as f:
+                    sha_now = hashlib.sha256(f.read()).hexdigest()[:12]
+            except OSError:
+                unreadable.append(doc_id)
+                continue
             if sha_now != meta.get("sha"):
                 changed.append(doc_id)
                 continue
@@ -122,6 +144,7 @@ class Store:
         self.index = index
         self.last_rebuild_dropped = dropped
         self.last_rebuild_changed = changed
+        self.last_rebuild_unreadable = unreadable
         self._save()
 
     # ---------- operations ----------
@@ -135,8 +158,15 @@ class Store:
                 continue
             doc_id = name  # full filename incl. extension: same SOP in
             # .pdf and .docx must not overwrite each other
-            with open(path, "rb") as f:
-                sha = hashlib.sha256(f.read()).hexdigest()[:12]
+            try:
+                with open(path, "rb") as f:
+                    sha = hashlib.sha256(f.read()).hexdigest()[:12]
+            except OSError as e:
+                # ingest guards the fingerprint read too (0.1.5): a file
+                # vanishing or turning unreadable between listdir and the
+                # read must not crash the whole ingest call
+                errors.append({"file": name, "error": str(e)})
+                continue
             if doc_id in self.docs and self.docs[doc_id].get("sha") == sha:
                 skipped.append(doc_id)
                 continue
@@ -188,6 +218,7 @@ class Store:
 
     def list_documents(self):
         changed = set(self.last_rebuild_changed)
+        unreadable = set(self.last_rebuild_unreadable)
         return [
             {
                 "doc_id": d,
@@ -195,11 +226,17 @@ class Store:
                 "effective_date": m.get("effective_date"),
                 "sections": m.get("chunks"),
                 "file": os.path.basename(m["path"]),
-                # registered but not currently searchable: disk content no
-                # longer matches the sealed fingerprint (replaced after
-                # ingest). Re-ingest to confirm and re-index.
-                "integrity": ("changed_on_disk" if d in changed
-                              else "ok"),
+                # registered but not currently searchable:
+                #   changed_on_disk — content no longer matches the sealed
+                #     fingerprint (replaced after ingest); re-ingest to
+                #     confirm and re-index.
+                #   unreadable — file exists but could not be read this
+                #     rebuild (permissions, transient mount, parse
+                #     failure); registration kept, fix the source and
+                #     re-ingest or restart to re-index.
+                "integrity": ("changed_on_disk" if d in changed else
+                              "unreadable" if d in unreadable else
+                              "ok"),
             }
             for d, m in sorted(self.docs.items())
         ]

@@ -136,6 +136,7 @@ site — with the full works catalog and background — lives at
 
 ## 版本记录
 
+- **0.1.5**：重建路径对「文件存在但暂不可读」与「文件已删除」分流处置——此前两者混为一谈，权限收紧、挂载未就绪等瞬时故障在启动重建时被当作已删除，登记被清除且 manifest 被覆盖落盘，一次瞬时故障即可销毁全部登记证据（fail-destroy）。现暂不可读按 fail-closed 保留登记、不进索引，`last_rebuild_unreadable` 留痕，`list_documents` 以 `integrity: unreadable` 标记，源文件恢复后重新摄取即恢复。同时给指纹复核读取加守卫：文件在分块成功后、指纹读取前被替换（TOCTOU）时，裸读取的 OSError 曾打崩整个 Store 构造、单个竞态文档让服务器启动即挂，现降级为 unreadable 显式留痕；摄取路径的指纹读取同加守卫。新增 2 例回归，24 例＋E2E 全绿。
 - **0.1.4**：重建索引时重算文档 sha256 指纹与登记比对——此前登记后同名文件被整体替换，索引照新内容建、检索结果却仍标 manifest 里的旧版本号，登记指纹与实际内容静默脱节零留痕（「封印后对象可变不复核」在注册表层的翻版）。现替换件拒绝进索引、登记指纹不被静默覆盖，`last_rebuild_changed` 留痕，`list_documents` 以 `integrity: changed_on_disk` 标记，重新摄取确认后恢复可检索。新增 1 例回归，22 例＋E2E 全绿。
 - **0.1.3**：manifest 损坏不再被空注册表静默覆盖——损坏文件保留为 `manifest.corrupt-<时间戳>` 供追查，`load_error` 向上层报告；manifest 改为原子写（临时文件＋替换），崩溃中断写不再产生损坏；重建时因源文件缺失被丢弃的文档记入 `last_rebuild_dropped` 留痕。修复「声明与实现脱节」：注册表级静默清空与「重索引不静默覆盖」声明的冲突。
 - **0.1.2**：related_passages 改为紧邻段落并带 [文档 · 版本 · 章节 · 部件] 出处标注。

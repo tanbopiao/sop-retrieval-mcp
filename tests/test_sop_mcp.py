@@ -262,6 +262,63 @@ class 登记库闭环回归(unittest.TestCase):
         self.assertIn("SOP-WH-001_Receiving.txt", r["added"])
         self.assertTrue(st2.search("TOTALLY DIFFERENT"))
 
+    def test_暂不可读不销毁登记(self):
+        """0.1.5：文件存在但暂不可读（权限收紧、挂载未就绪、解析失败）时，
+        重建不得把它当「已删除」清除登记——瞬时故障按 fail-closed 保留
+        登记并显式标记，修复后重新摄取即恢复。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        target = os.path.join(self.sops, "SOP-WH-001_Receiving.txt")
+        sealed_sha = st.docs["SOP-WH-001_Receiving.txt"]["sha"]
+        os.remove(target)
+        os.makedirs(target)  # 同路径变成目录：存在但不可读
+        st2 = store_mod.Store(self.data)  # 重启触发重建
+        # 登记保留，不被销毁
+        self.assertIn("SOP-WH-001_Receiving.txt", st2.docs)
+        self.assertEqual(st2.last_rebuild_unreadable,
+                         ["SOP-WH-001_Receiving.txt"])
+        self.assertEqual(st2.last_rebuild_dropped, [])
+        # 不可读文档的内容不进索引
+        hits = st2.search("seal number")
+        self.assertNotIn("SOP-WH-001_Receiving.txt",
+                         {h["doc_id"] for h in hits})
+        # 清单显式标记 unreadable
+        entry = [d for d in st2.list_documents()
+                 if d["doc_id"] == "SOP-WH-001_Receiving.txt"][0]
+        self.assertEqual(entry["integrity"], "unreadable")
+        # 登记指纹未被覆盖；源文件恢复后重新摄取即恢复可检索
+        self.assertEqual(st2.docs["SOP-WH-001_Receiving.txt"]["sha"],
+                         sealed_sha)
+        os.rmdir(target)
+        _write_sop(self.sops, "SOP-WH-001_Receiving.txt", SAMPLE)
+        r = st2.ingest_folder(self.sops)
+        # 登记未销毁且内容与指纹一致：按 unchanged 跳过，重建时恢复进索引
+        self.assertIn("SOP-WH-001_Receiving.txt", r["skipped_unchanged"])
+        self.assertTrue(st2.search("seal number"))
+
+    def test_指纹复核读取异常不崩构造(self):
+        """0.1.5：分块成功后、指纹复核读取前文件被替换（TOCTOU）时，
+        裸读取的 OSError 不得打崩 Store 构造——单个竞态文档不能让
+        服务器启动即挂，应降级为 unreadable 显式留痕。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        target = os.path.join(self.sops, "SOP-WH-001_Receiving.txt")
+        os.remove(target)
+        os.makedirs(target)  # 指纹读取将遇 IsADirectoryError
+        orig_build = chunking.build_chunks
+        # 模拟「分块成功、指纹读取失败」的竞态窗口
+        chunking.build_chunks = (
+            lambda path, doc:
+            ([{"doc_id": doc, "section": "S", "part": 1, "text": "t"}],
+             None))
+        try:
+            st2 = store_mod.Store(self.data)  # 修复前此处裸崩
+        finally:
+            chunking.build_chunks = orig_build
+        self.assertIn("SOP-WH-001_Receiving.txt", st2.docs)
+        self.assertEqual(st2.last_rebuild_unreadable,
+                         ["SOP-WH-001_Receiving.txt"])
+
 
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):

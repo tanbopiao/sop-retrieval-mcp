@@ -46,6 +46,10 @@ class Store:
         self.last_rebuild_unreadable = []  # docs that exist on disk but
         # could not be read this rebuild (permissions, transient mount,
         # parse failure); registration kept, kept out of the index
+        self.last_rebuild_unreachable = []  # docs whose path is invisible
+        # AND whose parent directory cannot be listed right now — the
+        # typical signature of an unmounted volume (NFS/network/USB),
+        # not of a deletion; registration kept, kept out of the index
         self.index = BM25Index()
         self._load()
 
@@ -96,11 +100,29 @@ class Store:
         dropped = []
         changed = []
         unreadable = []
+        unreachable = []
         for doc_id, meta in list(self.docs.items()):
             path = meta["path"]
             if not os.path.exists(path):
-                # file genuinely gone: drop from registry, but record it so
-                # the operator can see what silently disappeared
+                # Distinguish "genuinely deleted" from "transiently
+                # invisible" (0.1.6). An unmounted volume (NFS/network/
+                # USB) makes the path not-exist — treating that as a
+                # deletion let one remount miss wipe the whole registry
+                # (0.1.5 only covered "exists but unreadable"). Probe the
+                # parent: unreachable parent = keep the registration
+                # (fail-closed); listable parent with the file gone = a
+                # real deletion.
+                parent = os.path.dirname(path)
+                try:
+                    parent_ok = os.path.isdir(parent) and \
+                        os.listdir(parent) is not None
+                except OSError:
+                    parent_ok = False
+                if not parent_ok:
+                    unreachable.append(doc_id)
+                    continue
+                # file genuinely gone: drop from registry, but record it
+                # so the operator can see what silently disappeared
                 dropped.append(doc_id)
                 self.docs.pop(doc_id, None)
                 continue
@@ -145,6 +167,7 @@ class Store:
         self.last_rebuild_dropped = dropped
         self.last_rebuild_changed = changed
         self.last_rebuild_unreadable = unreadable
+        self.last_rebuild_unreachable = unreachable
         self._save()
 
     # ---------- operations ----------
@@ -219,6 +242,7 @@ class Store:
     def list_documents(self):
         changed = set(self.last_rebuild_changed)
         unreadable = set(self.last_rebuild_unreadable)
+        unreachable = set(self.last_rebuild_unreachable)
         return [
             {
                 "doc_id": d,
@@ -234,8 +258,12 @@ class Store:
                 #     rebuild (permissions, transient mount, parse
                 #     failure); registration kept, fix the source and
                 #     re-ingest or restart to re-index.
+                #   unreachable — path invisible AND parent directory
+                #     unreachable right now (likely unmounted volume);
+                #     registration kept, remount and restart to re-index.
                 "integrity": ("changed_on_disk" if d in changed else
                               "unreadable" if d in unreadable else
+                              "unreachable" if d in unreachable else
                               "ok"),
             }
             for d, m in sorted(self.docs.items())

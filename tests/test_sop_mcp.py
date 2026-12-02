@@ -319,6 +319,53 @@ class 登记库闭环回归(unittest.TestCase):
         self.assertEqual(st2.last_rebuild_unreadable,
                          ["SOP-WH-001_Receiving.txt"])
 
+    def test_挂载未就绪不销毁登记(self):
+        """0.1.6：源目录整体暂不可见（网络盘/NFS/USB 未挂载的典型表现
+        是路径不存在，而非存在但不可读）时，重建不得把它当「已删除」
+        清空登记——0.1.5 只堵了「存在但不可读」，「暂不可见」是同一
+        瞬时故障的另一半。父目录不可达时按 fail-closed 保留登记并
+        显式标记 unreachable，重新挂载后重启即恢复；父目录完好而文件
+        确实不在时才按真删除丢弃。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        sealed_sha = st.docs["SOP-WH-001_Receiving.txt"]["sha"]
+        # 模拟挂载未就绪：源目录整体消失
+        hidden = self.sops + "_unmounted"
+        os.rename(self.sops, hidden)
+        try:
+            st2 = store_mod.Store(self.data)  # 重启触发重建
+            # 登记保留，不被销毁（夹具两份登记全部处于不可达路径下）
+            self.assertIn("SOP-WH-001_Receiving.txt", st2.docs)
+            self.assertIn("SOP-WH-002_Putaway.txt", st2.docs)
+            self.assertEqual(sorted(st2.last_rebuild_unreachable),
+                             ["SOP-WH-001_Receiving.txt",
+                              "SOP-WH-002_Putaway.txt"])
+            self.assertEqual(st2.last_rebuild_dropped, [])
+            # 不可达文档的内容不进索引
+            hits = st2.search("seal number")
+            self.assertNotIn("SOP-WH-001_Receiving.txt",
+                             {h["doc_id"] for h in hits})
+            # 清单显式标记 unreachable
+            entry = [d for d in st2.list_documents()
+                     if d["doc_id"] == "SOP-WH-001_Receiving.txt"][0]
+            self.assertEqual(entry["integrity"], "unreachable")
+            # 登记指纹未被覆盖
+            self.assertEqual(st2.docs["SOP-WH-001_Receiving.txt"]["sha"],
+                             sealed_sha)
+        finally:
+            os.rename(hidden, self.sops)
+        # 重新挂载后重启：登记恢复、内容重新进索引
+        st3 = store_mod.Store(self.data)
+        self.assertEqual(st3.last_rebuild_unreachable, [])
+        self.assertEqual(st3.last_rebuild_dropped, [])
+        self.assertTrue(st3.search("seal number"))
+        # 对照：父目录完好而文件确实不在 → 仍按真删除丢弃留痕
+        os.remove(os.path.join(self.sops, "SOP-WH-002_Putaway.txt"))
+        st4 = store_mod.Store(self.data)
+        self.assertEqual(st4.last_rebuild_dropped,
+                         ["SOP-WH-002_Putaway.txt"])
+        self.assertNotIn("SOP-WH-002_Putaway.txt", st4.docs)
+
 
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):

@@ -236,6 +236,32 @@ class 登记库闭环回归(unittest.TestCase):
                          ["SOP-WH-001_Receiving.txt"])
         self.assertEqual(len(st2.list_documents()), 1)
 
+    def test_同名替换文件重建不复核指纹(self):
+        """0.1.4：登记后同名文件被整体替换时，重建索引必须重算指纹——
+        替换件不得顶着旧版本号进索引，登记指纹不得被静默覆盖。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        target = os.path.join(self.sops, "SOP-WH-001_Receiving.txt")
+        sealed_sha = st.docs["SOP-WH-001_Receiving.txt"]["sha"]
+        with open(target, "w", encoding="utf-8") as f:
+            f.write("TOTALLY DIFFERENT CONTENT v9.9\n")
+        st2 = store_mod.Store(self.data)  # 重建触发指纹复核
+        self.assertEqual(st2.last_rebuild_changed,
+                         ["SOP-WH-001_Receiving.txt"])
+        # 替换件不进索引：检索不到替换后的内容
+        self.assertFalse(st2.search("TOTALLY DIFFERENT"))
+        # 登记指纹不被静默覆盖，留待操作员重新摄取确认
+        self.assertEqual(st2.docs["SOP-WH-001_Receiving.txt"]["sha"],
+                         sealed_sha)
+        # 清单可见失合标记
+        entry = [d for d in st2.list_documents()
+                 if d["doc_id"] == "SOP-WH-001_Receiving.txt"][0]
+        self.assertEqual(entry["integrity"], "changed_on_disk")
+        # 重新摄取后指纹更新、恢复可检索
+        r = st2.ingest_folder(self.sops)
+        self.assertIn("SOP-WH-001_Receiving.txt", r["added"])
+        self.assertTrue(st2.search("TOTALLY DIFFERENT"))
+
 
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):

@@ -40,6 +40,9 @@ class Store:
         self.docs = {}       # doc_id -> meta
         self.load_error = None   # set when the stored manifest was unreadable
         self.last_rebuild_dropped = []  # docs dropped by the last rebuild
+        self.last_rebuild_changed = []  # docs whose disk content no longer
+        # matches the sealed sha (replaced after ingest); kept out of the
+        # index until re-ingested
         self.index = BM25Index()
         self._load()
 
@@ -88,6 +91,7 @@ class Store:
     def _rebuild(self):
         index = BM25Index()
         dropped = []
+        changed = []
         for doc_id, meta in list(self.docs.items()):
             path = meta["path"]
             chunks, err = chunking.build_chunks(path, doc_id)
@@ -97,6 +101,18 @@ class Store:
                 dropped.append(doc_id)
                 self.docs.pop(doc_id, None)
                 continue
+            # Integrity recheck (0.1.4): the manifest seals a sha256 per
+            # document at ingest time, but the index is rebuilt from disk.
+            # A same-name file swapped after ingest used to be indexed with
+            # the OLD version label while its content (and fingerprint) had
+            # silently changed — registered evidence and served content
+            # diverged with zero trace. Now: refuse to index, keep the
+            # original registration untouched, and surface the mismatch.
+            with open(path, "rb") as f:
+                sha_now = hashlib.sha256(f.read()).hexdigest()[:12]
+            if sha_now != meta.get("sha"):
+                changed.append(doc_id)
+                continue
             for c in chunks:
                 c["family"] = meta["family"]
                 c["version"] = meta["version"]
@@ -105,6 +121,7 @@ class Store:
             meta["chunks"] = len(chunks)
         self.index = index
         self.last_rebuild_dropped = dropped
+        self.last_rebuild_changed = changed
         self._save()
 
     # ---------- operations ----------
@@ -170,6 +187,7 @@ class Store:
         return versions.find_conflicts(self.docs)
 
     def list_documents(self):
+        changed = set(self.last_rebuild_changed)
         return [
             {
                 "doc_id": d,
@@ -177,6 +195,11 @@ class Store:
                 "effective_date": m.get("effective_date"),
                 "sections": m.get("chunks"),
                 "file": os.path.basename(m["path"]),
+                # registered but not currently searchable: disk content no
+                # longer matches the sealed fingerprint (replaced after
+                # ingest). Re-ingest to confirm and re-index.
+                "integrity": ("changed_on_disk" if d in changed
+                              else "ok"),
             }
             for d, m in sorted(self.docs.items())
         ]

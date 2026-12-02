@@ -136,6 +136,7 @@ site — with the full works catalog and background — lives at
 
 ## 版本记录
 
+- **0.1.4**：重建索引时重算文档 sha256 指纹与登记比对——此前登记后同名文件被整体替换，索引照新内容建、检索结果却仍标 manifest 里的旧版本号，登记指纹与实际内容静默脱节零留痕（「封印后对象可变不复核」在注册表层的翻版）。现替换件拒绝进索引、登记指纹不被静默覆盖，`last_rebuild_changed` 留痕，`list_documents` 以 `integrity: changed_on_disk` 标记，重新摄取确认后恢复可检索。新增 1 例回归，22 例＋E2E 全绿。
 - **0.1.3**：manifest 损坏不再被空注册表静默覆盖——损坏文件保留为 `manifest.corrupt-<时间戳>` 供追查，`load_error` 向上层报告；manifest 改为原子写（临时文件＋替换），崩溃中断写不再产生损坏；重建时因源文件缺失被丢弃的文档记入 `last_rebuild_dropped` 留痕。修复「声明与实现脱节」：注册表级静默清空与「重索引不静默覆盖」声明的冲突。
 - **0.1.2**：related_passages 改为紧邻段落并带 [文档 · 版本 · 章节 · 部件] 出处标注。
 - **0.1.1**：只读数据目录降级为内存运行，不再启动即崩。

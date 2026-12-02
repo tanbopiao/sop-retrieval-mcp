@@ -94,11 +94,27 @@ class BM25Index:
             out.append(c)
             if len(out) >= top_k:
                 break
-        # context expansion: attach neighbouring chunks of the same document
+        # context expansion: attach the immediately adjacent parts of the
+        # same document, each labelled with its full source. Every passage
+        # shown to the operator must be verifiable back to document,
+        # version and section — bare text here would break that promise
+        # (0.1.2 review fix).
         for c in out:
-            neighbors = []
-            for c2 in self.chunks:
-                if c2["doc_id"] == c["doc_id"] and c2["text"] != c["text"]:
-                    neighbors.append(c2["text"])
-            c["context"] = "\n---\n".join(neighbors[:4])
+            part = c.get("part")
+            sibs = sorted(
+                (c2 for c2 in self.chunks
+                 if c2["doc_id"] == c["doc_id"] and c2.get("part") != part),
+                key=lambda c2: c2.get("part") or 0)
+            adjacent = [c2 for c2 in sibs
+                        if part is not None
+                        and abs((c2.get("part") or 0) - part) == 1]
+            if not adjacent:
+                adjacent = sibs[:2]
+            labelled = []
+            for c2 in adjacent[:4]:
+                label = "[%s v%s · §%s · part %s]" % (
+                    c2["doc_id"], c2.get("version", "?"),
+                    c2.get("section", "?"), c2.get("part", "?"))
+                labelled.append("%s %s" % (label, c2["text"]))
+            c["context"] = "\n---\n".join(labelled)
         return out

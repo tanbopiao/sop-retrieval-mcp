@@ -118,6 +118,45 @@ class 分块与检索回归(unittest.TestCase):
         self.assertTrue(hits)
         self.assertEqual(hits[0]["doc_id"], "doc-2.0")
 
+    def test_上下文带出处标注(self):
+        # 0.1.2 回归：related context 每段必须带 doc/version/section/part
+        # 出处标注，操作员可核验——裸文本即破口。
+        idx = retrieval.BM25Index()
+        long_doc = SAMPLE + "".join(
+            "\n%d. APPENDIX SECTION %d\nAdditional verification step %d "
+            "for the receiving dock and seal number.\n" % (10 + i, i, i)
+            for i in range(8))
+        chunks, err = chunking.build_chunks(
+            _write_sop(tempfile.mkdtemp(), "SOP-WH-001_Receiving.txt", long_doc),
+            "SOP-WH-001_Receiving.txt")
+        for c in chunks:      # Store._rebuild 在真实链路中填充 version
+            c["version"] = "2.3"
+        idx = retrieval.BM25Index()
+        idx.add_chunks(chunks)
+        hits = idx.search("seal number", top_k=3)
+        self.assertTrue(hits)
+        ctx = hits[0].get("context", "")
+        self.assertTrue(ctx, "context must not be empty")
+        for seg in ctx.split("\n---\n"):
+            self.assertRegex(seg, r"^\[SOP-WH-001_Receiving\.txt v\d+(\.\d+)* · §.+ · part \d+\]")
+
+    def test_上下文取真相邻部分(self):
+        # 0.1.2 回归：context 是同文档紧邻 part（±1），不再是任意前4块。
+        idx = retrieval.BM25Index()
+        for i in range(4):
+            idx.add_chunks([{
+                "doc_id": "doc-a", "family": "doc-a",
+                "version_tuple": (1, 0), "section": "s", "part": i,
+                "text": "part %d content about seal" % i,
+            }])
+        hits = idx.search("seal", top_k=1)
+        self.assertTrue(hits)
+        parts = [int(p) for p in
+                 __import__("re").findall(r"part (\d+)", hits[0]["context"])]
+        hit_part = hits[0]["part"]
+        self.assertTrue(parts and all(abs(p - hit_part) == 1 for p in parts),
+                        "context must only contain adjacent parts, got %s" % parts)
+
 
 class 登记库闭环回归(unittest.TestCase):
     def setUp(self):

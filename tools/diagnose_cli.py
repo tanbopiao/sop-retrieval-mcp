@@ -277,9 +277,17 @@ def check_retrieval_sample(docs, index, version_boost, samples=5):
     return out
 
 
-def check_version_conflicts(docs):
-    """Reuse engine conflict detection (same family, multiple versions)."""
-    return versions.find_conflicts(docs)
+def check_version_conflicts(store):
+    """Reuse engine conflict detection (same family, multiple versions).
+
+    v0.1.11: takes the Store and uses store.conflicts() — the indexed-
+    population view (0.1.9). Passing the full registry (store.docs) let
+    ghost registrations blocked by fingerprint re-check (changed_on_disk/
+    unreadable) manufacture fake multiple_versions conflicts in the
+    diagnostic report while the MCP surface reported none: same family,
+    second consumer of the same population.
+    """
+    return store.conflicts()
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +309,7 @@ def run_diagnosis(folder, data_dir=None, stale_months=DEFAULT_STALE_MONTHS,
     boost = store.version_boost()
 
     findings = []
-    for c in check_version_conflicts(docs):
+    for c in check_version_conflicts(store):
         c["id"] = "SOP-VERSION-CONFLICT:%s" % _slug(c.get("family", "?"))
         c["self_fix_hours"] = _fix_hours("SOP-VERSION-CONFLICT")
         findings.append(c)
@@ -313,6 +321,13 @@ def run_diagnosis(folder, data_dir=None, stale_months=DEFAULT_STALE_MONTHS,
 
     severity_rank = {"high": 0, "medium": 1, "low": 2}
     findings.sort(key=lambda f: severity_rank.get(f.get("severity"), 3))
+
+    # v0.1.11: make ghost registrations visible in the report. Documents
+    # that are registered but not currently searchable (changed_on_disk /
+    # unreadable / unreachable) previously stayed invisible here even
+    # while skewing downstream advice.
+    not_indexed = [{"document": d["doc_id"], "state": d["integrity"]}
+                   for d in store.list_documents() if d["integrity"] != "ok"]
 
     report = {
         "tool_version": TOOL_VERSION,
@@ -328,6 +343,7 @@ def run_diagnosis(folder, data_dir=None, stale_months=DEFAULT_STALE_MONTHS,
             "total": len(findings),
         },
         "findings": findings,
+        "documents_not_indexed": not_indexed,
         "retrieval_self_test": retrieval_sample,
         "note": "This report contains no document text — only filenames, "
                 "versions, statistics and recommendations. It is safe to "
@@ -408,6 +424,24 @@ def to_markdown(report):
         else:
             lines.append("- \"%s\" → no hit" % t["question"])
     lines.append("")
+    not_indexed = report.get("documents_not_indexed") or []
+    if not_indexed:
+        lines.append("## Registered but not searchable")
+        lines.append("")
+        lines.append("These documents are registered in the local index but "
+                     "are currently excluded from retrieval. They do NOT "
+                     "participate in conflict detection or ranking:")
+        lines.append("")
+        for d in not_indexed:
+            state = d["state"]
+            if state == "changed_on_disk":
+                hint = "file content no longer matches the sealed fingerprint (replaced after ingest); re-ingest to confirm and re-index"
+            elif state == "unreadable":
+                hint = "file exists but could not be read on the last rebuild; fix the source and re-ingest or restart"
+            else:  # unreachable
+                hint = "path currently invisible (likely unmounted volume); remount and restart to re-index"
+            lines.append("- `%s` — %s (%s)" % (d["document"], state, hint))
+        lines.append("")
     cmp_ = report.get("compare")
     if cmp_:
         lines.append("## Comparison with previous report")

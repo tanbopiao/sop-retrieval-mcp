@@ -29,6 +29,8 @@ versions = importlib.import_module("sop_mcp.versions")
 retrieval = importlib.import_module("sop_mcp.retrieval")
 store_mod = importlib.import_module("sop_mcp.store")
 trial = importlib.import_module("sop_mcp.trial")
+sys.path.insert(0, os.path.join(_REPO, "tools"))
+diagnose_cli = importlib.import_module("diagnose_cli")
 
 SAMPLE = """SOP-WH-001: WAREHOUSE RECEIVING PROCEDURE
 Version: 2.3
@@ -481,6 +483,62 @@ class 登记库闭环回归(unittest.TestCase):
         st3.ingest_folder(self.sops)
         ship_fam = versions.doc_family("SOP-WH-003_Shipping_v1.0.txt")
         self.assertIn(ship_fam, {c["family"] for c in st3.conflicts()})
+
+    def test_幽灵登记不驱动诊断口冲突检测(self):
+        """0.1.11：诊断工具口 check_version_conflicts 改收 Store、走
+        store.conflicts() 索引群体口径——0.1.9 只修了 MCP 口，诊断口
+        仍把全量登记 store.docs 传给 find_conflicts，幽灵登记
+        （changed_on_disk）的毒版本标签场外制造 multiple_versions
+        假冲突并建议「remove outdated files」。注意：run_diagnosis
+        会重新摄取，内容变化且可解析的文件被设计内重索引；本例锁的
+        是构造重建后（未重新摄取）幽灵在场时诊断口检测函数本身。"""
+        _write_sop(self.sops, "SOP-WH-005_Picking_v1.0.txt",
+                   SAMPLE.replace("RECEIVING", "PICKING").replace("2.3", "1.0"))
+        _write_sop(self.sops, "SOP-WH-005_Picking_v2.0.txt",
+                   SAMPLE.replace("RECEIVING", "PICKING").replace("2.3", "2.0"))
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        # 幽灵登记：v9.9 摄取时合法封印，随后被换回合法内容
+        poison = "SOP-WH-005_Picking_v9.9.txt"
+        _write_sop(self.sops, poison,
+                   SAMPLE.replace("RECEIVING", "PICKING").replace("2.3", "9.9"))
+        st.ingest_folder(self.sops)
+        _write_sop(self.sops, poison,
+                   SAMPLE.replace("RECEIVING", "PICKING").replace("2.3", "1.0"))
+        st2 = store_mod.Store(self.data)  # 只构造重建，不重新摄取
+        self.assertEqual(
+            [d for d in st2.list_documents()
+             if d["doc_id"] == poison][0]["integrity"],
+            "changed_on_disk")
+        # 诊断口不得产出具 9.9 毒版本标签的假冲突（v1.0/v2.0 真实冲突仍在）
+        conflicts = diagnose_cli.check_version_conflicts(st2)
+        self.assertNotIn("9.9", json.dumps(conflicts))
+        fam = versions.doc_family(poison)
+        self.assertIn(fam, {c["family"] for c in conflicts})
+
+    def test_不可读幽灵登记诊断可见且无假冲突(self):
+        """0.1.11 同族：unreadable 幽灵登记（文件被换成同名目录，重建
+        读失败留登记）同样不得驱动诊断报告假冲突，且须在
+        documents_not_indexed 中可见。"""
+        _write_sop(self.sops, "SOP-WH-006_Returns_v1.0.txt",
+                   SAMPLE.replace("RECEIVING", "RETURNS").replace("2.3", "1.0"))
+        _write_sop(self.sops, "SOP-WH-006_Returns_v2.0.txt",
+                   SAMPLE.replace("RECEIVING", "RETURNS").replace("2.3", "2.0"))
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        v2 = os.path.join(self.sops, "SOP-WH-006_Returns_v2.0.txt")
+        os.remove(v2)
+        os.mkdir(v2)  # 同名目录 → 重建读取失败，登记保留
+        report = diagnose_cli.run_diagnosis(self.sops, data_dir=self.data)
+        not_indexed = {d["document"]: d["state"]
+                       for d in report["documents_not_indexed"]}
+        self.assertEqual(not_indexed.get("SOP-WH-006_Returns_v2.0.txt"),
+                         "unreadable")
+        # 索引内只剩 v1.0，单版本不构成冲突
+        ret_conflicts = [f for f in report["findings"]
+                         if f["type"] == "multiple_versions"
+                         and "RETURNS" in json.dumps(f).upper()]
+        self.assertEqual(ret_conflicts, [])
 
     def test_manifest条目畸形不崩构造(self):
         """0.1.10：manifest 顶层是合法 dict 但条目形状畸形（字符串、

@@ -482,6 +482,28 @@ class 登记库闭环回归(unittest.TestCase):
         ship_fam = versions.doc_family("SOP-WH-003_Shipping_v1.0.txt")
         self.assertIn(ship_fam, {c["family"] for c in st3.conflicts()})
 
+    def test_manifest条目畸形不崩构造(self):
+        """0.1.10：manifest 顶层是合法 dict 但条目形状畸形（字符串、
+        缺 path 键）时，不得让 Store 构造崩溃——0.1.7 只验了顶层形状，
+        条目畸形时 _rebuild 在 meta["path"] 上 TypeError/KeyError 裸崩，
+        服务器启动即崩反复重启。畸形条目须逐条剔除（fail-closed）并
+        留痕，合法条目不受牵连。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        with open(os.path.join(self.data, "manifest.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({
+                "good.txt": st.docs["SOP-WH-001_Receiving.txt"],
+                "bad_str": "corrupted-entry",
+                "bad_shape": {"sha": "abc", "family": "x", "version": "1.0"},
+            }, f)
+        st2 = store_mod.Store(self.data)  # 不得抛异常
+        self.assertNotIn("bad_str", st2.docs)
+        self.assertNotIn("bad_shape", st2.docs)
+        self.assertIn("good.txt", st2.docs)
+        self.assertTrue(st2.load_error)
+        self.assertIn("malformed", st2.load_error)
+
     def test_摄取结果回传持久化状态(self):
         """0.1.9：ingest_folder 返回须携带 persisted 字段——_save 失败
         后 writable=False 静默转内存模式，登记只在内存，重启全丢；
@@ -515,6 +537,30 @@ class 试用闸回归(unittest.TestCase):
             self.assertGreater(r["days_left"], 0)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_畸形许可不崩重新签发(self):
+        """0.1.10：license.json 是合法 JSON 但形状畸形（缺 expires_at、
+        日期字段非日期、顶层非 dict）时，check_trial 不得 KeyError/
+        ValueError 裸崩——此前畸形许可让 ingest 工具整个不可用。畸形
+        许可须按缺失处理：保留作据＋重新签发试用许可。"""
+        for bad in ({"installed_at": "2026-12-01"},
+                    {"expires_at": "not-a-date"},
+                    {"expires_at": 20261201},
+                    ["not", "a", "license"]):
+            tmp = tempfile.mkdtemp()
+            try:
+                with open(os.path.join(tmp, "license.json"), "w") as f:
+                    json.dump(bad, f)
+                r = trial.check_trial(tmp)  # 不得抛异常
+                self.assertTrue(r["ok"])
+                self.assertGreater(r["days_left"], 0)
+                # 畸形件保留作据，新许可重新签发
+                self.assertTrue(os.path.exists(
+                    os.path.join(tmp, "license.json.corrupt")))
+                self.assertTrue(os.path.exists(
+                    os.path.join(tmp, "license.json")))
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
 
     def test_过期判定(self):
         tmp = tempfile.mkdtemp()

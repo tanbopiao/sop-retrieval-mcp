@@ -23,6 +23,7 @@ python3 -m unittest discover -s tests -t .    # 仓库根目录下运行
 | 2026-12-03 | 0.1.7 摄取双读指纹复核：封印 sha 与内容读取两次独立打开，期间文件被换时元数据取自未封印内容，恢复后带毒版本标签永久入索引（版本驱动排序加权与冲突检测）——内容读取后复核指纹，不一致拒绝登记留痕；manifest 合法 JSON 非字典不再崩构造，与 0.1.3 损坏处理同口径（新增 2 例） | 27 例＋E2E 全绿 |
 | 2026-12-03 | 0.1.8 幽灵登记版本标签驱动排序：version_boost 遍历全量登记 self.docs，同族投毒文件被指纹复核拦在索引外（changed_on_disk）后毒版本标签仍压低索引内合法文档排名（复现压幅 55%，0.863→0.388）——改 boost 只统计入索引 chunk，与被压分对象同一群体（新增 1 例） | 34 例＋E2E 全绿 |
 | 2026-12-03 | 0.1.9 幽灵登记驱动冲突检测（0.1.8 同族未修面）：conflicts() 把全量登记传给 find_conflicts，被指纹复核拦在索引外的幽灵登记毒版本标签仍制造 multiple_versions 假冲突并建议 remove outdated files——改冲突检测只统计入索引 chunk，与排序口同一群体口径；附带修复 _save 失败静默转内存模式后 ingest 仍报成功不提示未持久化，返回补 persisted 字段（新增 2 例） | 30 例全绿 |
+| 2026-12-03 | 0.1.10 畸形持久化状态裸崩（0.1.7 同族未修面）：0.1.7 只验 manifest 顶层形状（非 dict），条目形状未验——顶层合法 dict 但条目为字符串/缺 path 键时，_rebuild 在 meta["path"] 上 TypeError/KeyError，Store 构造崩、服务器启动即崩反复重启（fail-crash 而非 fail-closed 降级）；同族试用闸：license.json 合法 JSON 但缺 expires_at/日期畸形/顶层非 dict 时 check_trial KeyError/ValueError 裸崩，ingest 工具整个不可用——改条目级形状闸逐条剔除畸形条目并 load_error 留痕（合法条目不受牵连），畸形许可保留作据（.corrupt）后按缺失重新签发（新增 2 例） | 32 例＋E2E 全绿 |
 
 ## 回归铁律
 

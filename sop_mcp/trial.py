@@ -39,9 +39,39 @@ def get_license(data_dir):
     return lic
 
 
+def _parse_expires(lic):
+    """Return a valid expires datetime or None (0.1.10): a hand-edited
+    or partially corrupted license.json with valid JSON but a missing or
+    non-date expires_at used to crash check_trial (KeyError/ValueError)
+    and take the ingest tool down with it. A malformed license is
+    treated as absent — a fresh evaluation license is issued."""
+    if not isinstance(lic, dict):
+        return None
+    raw = lic.get("expires_at")
+    if not isinstance(raw, str):
+        return None
+    try:
+        return datetime.datetime.strptime(raw, "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
 def check_trial(data_dir):
     lic = get_license(data_dir)
-    expires = datetime.datetime.strptime(lic["expires_at"], "%Y-%m-%d")
+    expires = _parse_expires(lic)
+    if expires is None:
+        # malformed persisted license: preserve it as evidence, reissue
+        try:
+            os.replace(_data_dir(data_dir),
+                       _data_dir(data_dir) + ".corrupt")
+        except OSError:
+            pass
+        lic = get_license(data_dir)
+        expires = _parse_expires(lic)
+        if expires is None:   # read-only FS: last resort, synthesize
+            expires = datetime.datetime.utcnow() + datetime.timedelta(days=TRIAL_DAYS)
+            lic = {"expires_at": expires.strftime("%Y-%m-%d"),
+                   "type": "free-evaluation"}
     days_left = (expires - datetime.datetime.utcnow()).days
     return {
         "ok": days_left >= 0,

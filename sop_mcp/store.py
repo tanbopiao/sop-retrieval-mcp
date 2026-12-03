@@ -29,6 +29,20 @@ def _dir_writable(path):
         return False
 
 
+def _valid_entry(meta):
+    """Entry-shape gate (0.1.10): 0.1.7 validated the manifest top level
+    (must be a dict) but not the entries. A dict whose values are not
+    well-formed registry entries (a string, a number, a dict missing
+    "path") crashed _rebuild on meta["path"] — TypeError/KeyError in the
+    Store constructor, server down at startup, crash loop on restart.
+    A wrong-shape entry is now skipped (fail-closed per entry) instead
+    of taking the whole registry down."""
+    return (isinstance(meta, dict)
+            and isinstance(meta.get("path"), str)
+            and isinstance(meta.get("family"), str)
+            and isinstance(meta.get("version"), str))
+
+
 class Store:
     def __init__(self, data_dir):
         self.data_dir = data_dir
@@ -66,6 +80,19 @@ class Store:
                     # constructor (AttributeError on .items()) and take
                     # the server down at startup.
                     raise ValueError("manifest is not a registry object")
+                # 0.1.10: drop wrong-shape entries instead of crashing
+                # in _rebuild; surface the count so the operator knows
+                # the registry was partially unrecoverable.
+                malformed = [k for k, v in loaded.items()
+                             if not _valid_entry(v)]
+                for k in malformed:
+                    loaded.pop(k, None)
+                if malformed:
+                    self.load_error = (
+                        "manifest.json contained %d malformed entr%s; "
+                        "skipped (re-ingest to restore)."
+                        % (len(malformed), "y" if len(malformed) == 1
+                           else "ies"))
                 self.docs = loaded
             except Exception:
                 # Corrupt manifest: keep the damaged file as evidence instead

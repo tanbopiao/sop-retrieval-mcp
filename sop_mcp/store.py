@@ -58,7 +58,15 @@ class Store:
         if os.path.exists(self.manifest_path):
             try:
                 with open(self.manifest_path, "r", encoding="utf-8") as f:
-                    self.docs = json.load(f)
+                    loaded = json.load(f)
+                if not isinstance(loaded, dict):
+                    # Valid JSON but not a registry object (array, scalar,
+                    # null): same treatment as unreadable JSON (0.1.7) —
+                    # a wrong-shape manifest must not crash the Store
+                    # constructor (AttributeError on .items()) and take
+                    # the server down at startup.
+                    raise ValueError("manifest is not a registry object")
+                self.docs = loaded
             except Exception:
                 # Corrupt manifest: keep the damaged file as evidence instead
                 # of silently overwriting it with an empty registry, and
@@ -196,6 +204,27 @@ class Store:
             text, err = chunking.read_document(path)
             if err or text is None:
                 errors.append({"file": name, "error": err})
+                continue
+            # Fingerprint recheck (0.1.7): the sealed sha and the text
+            # come from two independent opens. If the file was swapped
+            # in between, version/supersedes metadata would be extracted
+            # from content that was never sealed; the rebuild recheck
+            # keeps the swapped content out of the index, but once the
+            # file is restored (matching the sealed fingerprint) the
+            # poisoned version label rides along forever — version
+            # drives ranking boost and conflict detection. Refuse the
+            # registration when fingerprint and content diverge.
+            try:
+                with open(path, "rb") as f:
+                    sha_now = hashlib.sha256(f.read()).hexdigest()[:12]
+            except OSError as e:
+                errors.append({"file": name, "error": str(e)})
+                continue
+            if sha_now != sha:
+                errors.append({"file": name, "error":
+                               "changed during ingest; fingerprint and "
+                               "content diverged, registration refused "
+                               "(retry after the file is stable)"})
                 continue
             meta = {
                 "path": os.path.abspath(path),

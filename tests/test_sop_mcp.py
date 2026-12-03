@@ -19,6 +19,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO)
@@ -365,6 +366,54 @@ class 登记库闭环回归(unittest.TestCase):
         self.assertEqual(st4.last_rebuild_dropped,
                          ["SOP-WH-002_Putaway.txt"])
         self.assertNotIn("SOP-WH-002_Putaway.txt", st4.docs)
+
+    def test_摄取期间文件被换拒绝登记(self):
+        """0.1.7：摄取封印指纹与内容读取是两次独立打开，期间文件被整体
+        替换时，version/supersedes 等元数据取自从未封印的内容；重建复核
+        虽拦住替换件入索引，但文件恢复后（与封印指纹吻合）重建会把带毒
+        版本标签永久打在合法内容上——版本号驱动排序加权与冲突检测。
+        修复后：内容读取后复核指纹，不一致拒绝登记并留痕（fail-closed）。"""
+        st = store_mod.Store(self.data)
+        target = os.path.join(self.sops, "SOP-WH-001_Receiving.txt")
+        poisoned = SAMPLE.replace("2.3", "9.9")
+        orig_read = chunking.read_document
+
+        def swapped_read(path, *a, **kw):
+            if os.path.abspath(path) == os.path.abspath(target):
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(poisoned)
+            return orig_read(path, *a, **kw)
+
+        with mock.patch.object(chunking, "read_document", swapped_read):
+            r = st.ingest_folder(self.sops)
+        # 指纹与内容不一致：拒绝登记并留痕
+        self.assertNotIn("SOP-WH-001_Receiving.txt", r["added"])
+        self.assertIn("SOP-WH-001_Receiving.txt",
+                      [e["file"] for e in r["errors"]])
+        self.assertNotIn("SOP-WH-001_Receiving.txt", st.docs)
+        # 文件恢复后重新摄取：版本标签来自封印内容，不带毒
+        _write_sop(self.sops, "SOP-WH-001_Receiving.txt", SAMPLE)
+        st2 = store_mod.Store(self.data)
+        r2 = st2.ingest_folder(self.sops)
+        self.assertIn("SOP-WH-001_Receiving.txt", r2["added"])
+        self.assertEqual(st2.docs["SOP-WH-001_Receiving.txt"]["version"],
+                         "2.3")
+
+    def test_manifest形态异常不崩构造(self):
+        """0.1.7：manifest 是合法 JSON 但不是登记字典（如数组、标量）时，
+        不得让 Store 构造崩溃——与 0.1.3 的损坏处理同口径：保留作据、
+        报告 load_error、登记重建为空。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        with open(os.path.join(self.data, "manifest.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(["not", "a", "registry"], f)
+        st2 = store_mod.Store(self.data)  # 不得抛异常
+        self.assertEqual(st2.docs, {})
+        self.assertTrue(st2.load_error)
+        leftovers = [n for n in os.listdir(self.data)
+                     if n.startswith("manifest.json.corrupt-")]
+        self.assertEqual(len(leftovers), 1)
 
 
 class 试用闸回归(unittest.TestCase):

@@ -243,6 +243,9 @@ class Store:
             "errors": errors,
             "total_documents": len(self.docs),
             "total_chunks": len(self.index.chunks),
+            # v0.1.9: 回传持久化状态——_save 失败后 writable=False 静默
+            # 转内存模式，登记只在内存，重启全丢；调用方须能感知。
+            "persisted": self.writable,
         }
 
     def remove_document(self, doc_id):
@@ -271,7 +274,19 @@ class Store:
                                  version_boost=self.version_boost())
 
     def conflicts(self):
-        return versions.find_conflicts(self.docs)
+        # v0.1.9: 冲突检测只统计当前真正入索引的文档。此前把全量登记
+        # self.docs 传给 find_conflicts——被指纹复核拦在索引外的幽灵
+        # 登记（changed_on_disk/unreadable/unreachable）版本标签仍在
+        # 场外制造假冲突：同族毒版本文件摄取后被换回合法内容，冲突
+        # 报告仍含毒版本并建议「remove outdated files」，与实际可用
+        # 面（索引）不符。与 0.1.8 version_boost 同族：同一群体口径
+        # 须覆盖全部消费口。
+        indexed = {}
+        for c in self.index.chunks:
+            if c["doc_id"] not in indexed:
+                indexed[c["doc_id"]] = {"family": c["family"],
+                                        "version": c["version"]}
+        return versions.find_conflicts(indexed)
 
     def list_documents(self):
         changed = set(self.last_rebuild_changed)

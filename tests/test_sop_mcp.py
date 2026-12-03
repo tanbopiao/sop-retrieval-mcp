@@ -446,6 +446,63 @@ class 登记库闭环回归(unittest.TestCase):
         ghost_score = st2.search("seal number", top_k=1)[0]["score"]
         self.assertAlmostEqual(ghost_score, clean_score, places=4)
 
+    def test_幽灵登记不驱动冲突检测(self):
+        """0.1.9：conflicts() 只统计当前入索引的文档——幽灵登记（被指纹
+        复核拦在索引外的 changed_on_disk/unreadable/unreachable 登记）
+        不得在场外制造假冲突。此前 conflicts() 把全量登记传给
+        find_conflicts：同族毒版本文件摄取（毒版本合法封印）后被换回
+        合法内容，冲突报告仍含毒版本并建议「remove outdated files」，
+        与实际可用面（索引）不符。与 0.1.8 version_boost 同族。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        # 同族投毒文档：v9.9 摄取时指纹与内容一致（合法封印入登记）
+        poison_name = "SOP-WH-001_Receiving_v9.9.txt"
+        _write_sop(self.sops, poison_name,
+                   SAMPLE.replace("2.3", "9.9"))
+        st.ingest_folder(self.sops)
+        # 毒文件被换回合法内容 → 指纹复核拦住，不入索引（0.1.7 防线）
+        _write_sop(self.sops, poison_name, SAMPLE)
+        st2 = store_mod.Store(self.data)
+        self.assertEqual(
+            [d for d in st2.list_documents()
+             if d["doc_id"] == poison_name][0]["integrity"],
+            "changed_on_disk")
+        # 幽灵登记的 9.9 不得驱动冲突报告
+        fam = versions.doc_family(poison_name)
+        self.assertNotIn(fam, {c["family"] for c in st2.conflicts()})
+        # 索引内真实的多版本冲突仍正常报告
+        _write_sop(self.sops, "SOP-WH-003_Shipping_v1.0.txt",
+                   SAMPLE.replace("RECEIVING", "SHIPPING")
+                         .replace("2.3", "1.0"))
+        _write_sop(self.sops, "SOP-WH-003_Shipping_v3.0.txt",
+                   SAMPLE.replace("RECEIVING", "SHIPPING")
+                         .replace("2.3", "3.0"))
+        st3 = store_mod.Store(self.data)
+        st3.ingest_folder(self.sops)
+        ship_fam = versions.doc_family("SOP-WH-003_Shipping_v1.0.txt")
+        self.assertIn(ship_fam, {c["family"] for c in st3.conflicts()})
+
+    def test_摄取结果回传持久化状态(self):
+        """0.1.9：ingest_folder 返回须携带 persisted 字段——_save 失败
+        后 writable=False 静默转内存模式，登记只在内存，重启全丢；
+        此前返回仍报 added 成功且无任何未持久化提示，调用方无法感知。"""
+        st = store_mod.Store(self.data)
+        r = st.ingest_folder(self.sops)
+        self.assertTrue(r["persisted"])
+        # 阻断原子写的临时落点（目录占位 manifest.json.tmp，open 报
+        # IsADirectoryError）→ _save 捕获 OSError 转内存模式。不用
+        # chmod 模拟：沙箱内 root 身份会绕过只读位，拦不住写入。
+        os.makedirs(os.path.join(self.data, "manifest.json.tmp"))
+        try:
+            _write_sop(self.sops, "SOP-WH-004_Extra.txt",
+                       SAMPLE.replace("RECEIVING", "EXTRA")
+                             .replace("2.3", "1.0"))
+            r2 = st.ingest_folder(self.sops)
+            self.assertIn("SOP-WH-004_Extra.txt", r2["added"])
+            self.assertFalse(r2["persisted"])
+        finally:
+            os.rmdir(os.path.join(self.data, "manifest.json.tmp"))
+
 
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):

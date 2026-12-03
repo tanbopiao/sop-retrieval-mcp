@@ -99,12 +99,24 @@ class BM25Index:
         # shown to the operator must be verifiable back to document,
         # version and section — bare text here would break that promise
         # (0.1.2 review fix).
+        # 0.1.12: part numbers restart within each section (build_chunks
+        # numbers chunks per section), so adjacency must be scoped to the
+        # same section. The old doc-wide |part diff| == 1 test paired
+        # §A part 1 with §B part 2 — unrelated sections rode along as
+        # "adjacent" context; and when no numeric neighbour existed the
+        # fallback sibs[:2] attached the first chunks of arbitrary other
+        # sections. Both faces now stay inside the hit's own section:
+        # adjacent = same-section ±1, fallback = nearest same-section
+        # passages, and a section with no other chunks gets no context
+        # rather than somebody else's.
         for c in out:
             part = c.get("part")
-            sibs = sorted(
-                (c2 for c2 in self.chunks
-                 if c2["doc_id"] == c["doc_id"] and c2.get("part") != part),
-                key=lambda c2: c2.get("part") or 0)
+            sec = c.get("section")
+            sibs = [c2 for c2 in self.chunks
+                    if c2["doc_id"] == c["doc_id"]
+                    and c2.get("section") == sec
+                    and c2.get("part") != part]
+            sibs.sort(key=lambda c2: abs((c2.get("part") or 0) - (part or 0)))
             adjacent = [c2 for c2 in sibs
                         if part is not None
                         and abs((c2.get("part") or 0) - part) == 1]

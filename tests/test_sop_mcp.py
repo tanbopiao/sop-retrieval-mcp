@@ -161,6 +161,64 @@ class 分块与检索回归(unittest.TestCase):
                         "context must only contain adjacent parts, got %s" % parts)
 
 
+class 上下文同节配对回归(unittest.TestCase):
+    """0.1.12 回归：part 按节重编号，上下文扩展曾把段内序号当全文位置——
+    跨节 |part差|==1 配对无关章节（S1），同节无相邻块时兜底 sibs[:2]
+    抓任意其他节开头（S2）。修复后上下文只出命中块自己的节。"""
+
+    @staticmethod
+    def _idx():
+        idx = retrieval.BM25Index()
+        chunks = [
+            {"doc_id": "sop", "family": "sop", "version_tuple": (2, 0),
+             "section": "RECEIVING", "part": 1,
+             "text": "receiving dock inspection verify seal number manifest"},
+            {"doc_id": "sop", "family": "sop", "version_tuple": (2, 0),
+             "section": "RECEIVING", "part": 2,
+             "text": "receiving count quantity discrepancy report supervisor"},
+            {"doc_id": "sop", "family": "sop", "version_tuple": (2, 0),
+             "section": "SAFETY", "part": 1,
+             "text": "safety incident reporting injury escalation"},
+            {"doc_id": "sop", "family": "sop", "version_tuple": (2, 0),
+             "section": "SAFETY", "part": 2,
+             "text": "safety fire drill schedule evacuation"},
+            {"doc_id": "sop", "family": "sop", "version_tuple": (2, 0),
+             "section": "CLEANUP", "part": 1,
+             "text": "spill cleanup kit location absorbent"},
+        ]
+        idx.add_chunks(chunks)
+        return idx
+
+    def test_跨节part差一不配对(self):
+        # S1：命中 §RECEIVING part1，§SAFETY part2 的 |part差|==1，
+        # 修复前被当「紧邻」塞进上下文。
+        hits = self._idx().search("receiving dock seal", top_k=1)
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["section"], "RECEIVING")
+        for sec, _ in __import__("re").findall(
+                r"§(.+?) · part (\d+)", hits[0].get("context", "")):
+            self.assertEqual(sec, "RECEIVING",
+                             "context leaked cross-section passage §%s" % sec)
+
+    def test_兜底不抓任意他节(self):
+        # S2：命中 §CLEANUP part1（该节仅一块，无同节相邻），修复前
+        # fallback sibs[:2] 抓来 RECEIVING/SAFETY 的块当上下文。
+        hits = self._idx().search("spill cleanup kit", top_k=1)
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["section"], "CLEANUP")
+        ctx = hits[0].get("context", "")
+        for sec, _ in __import__("re").findall(r"§(.+?) · part (\d+)", ctx):
+            self.assertEqual(sec, "CLEANUP",
+                             "fallback context leaked §%s" % sec)
+
+    def test_同节紧邻不受影响(self):
+        # 合法面：同节 ±1 紧邻配对照常工作。
+        hits = self._idx().search("receiving dock seal", top_k=1)
+        parts = [int(p) for p in __import__("re").findall(
+            r"part (\d+)", hits[0].get("context", ""))]
+        self.assertEqual(parts, [2])
+
+
 class 登记库闭环回归(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

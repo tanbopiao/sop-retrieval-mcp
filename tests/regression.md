@@ -25,6 +25,7 @@ python3 -m unittest discover -s tests -t .    # 仓库根目录下运行
 | 2026-12-03 | 0.1.9 幽灵登记驱动冲突检测（0.1.8 同族未修面）：conflicts() 把全量登记传给 find_conflicts，被指纹复核拦在索引外的幽灵登记毒版本标签仍制造 multiple_versions 假冲突并建议 remove outdated files——改冲突检测只统计入索引 chunk，与排序口同一群体口径；附带修复 _save 失败静默转内存模式后 ingest 仍报成功不提示未持久化，返回补 persisted 字段（新增 2 例） | 30 例全绿 |
 | 2026-12-03 | 0.1.10 畸形持久化状态裸崩（0.1.7 同族未修面）：0.1.7 只验 manifest 顶层形状（非 dict），条目形状未验——顶层合法 dict 但条目为字符串/缺 path 键时，_rebuild 在 meta["path"] 上 TypeError/KeyError，Store 构造崩、服务器启动即崩反复重启（fail-crash 而非 fail-closed 降级）；同族试用闸：license.json 合法 JSON 但缺 expires_at/日期畸形/顶层非 dict 时 check_trial KeyError/ValueError 裸崩，ingest 工具整个不可用——改条目级形状闸逐条剔除畸形条目并 load_error 留痕（合法条目不受牵连），畸形许可保留作据（.corrupt）后按缺失重新签发（新增 2 例） | 32 例＋E2E 全绿 |
 | 2026-12-04 | 0.1.11 幽灵登记驱动诊断报告（0.1.9 同族未修面）：0.1.9 修了 MCP 口 store.conflicts() 索引群体口径，诊断工具口 check_version_conflicts(store.docs) 仍把全量登记传给 find_conflicts——幽灵登记（changed_on_disk/unreadable）毒版本标签场外制造 multiple_versions 假冲突并建议 remove outdated files，且报告不含任何幽灵状态——改用 store.conflicts() 索引群体口径＋报告补 documents_not_indexed（changed_on_disk/unreadable/unreachable 可见，Markdown 补「Registered but not searchable」小节）（新增 2 例） | 34 例＋E2E 全绿 |
+| 2026-12-04 | 0.1.12 上下文扩展把段内序号当全文位置：build_chunks 的 part 按节重编号（每节从 1 重新计数），BM25Index.search 上下文扩展却用全文档范围 \|part差\|==1 当「紧邻」判据——命中 A 节的上下文混进 B 节无关内容；同节无相邻块时兜底按全文档 part 排序抓前两块（重编号后即任意他节开头）——改紧邻判据限同节、兜底限同节最近块、同节无其他块诚实空上下文（新增 3 例） | 37 例＋E2E 全绿 |
 
 ## 回归铁律
 

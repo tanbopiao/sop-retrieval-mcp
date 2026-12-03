@@ -253,10 +253,15 @@ class Store:
         return {"error": "unknown document: %s" % doc_id}
 
     def version_boost(self):
+        # v0.1.8: boost 只统计当前真正入索引的文档。此前遍历全量登记
+        # self.docs——被指纹复核拦在索引外的登记（changed_on_disk/
+        # unreadable/unreachable）版本标签仍在此生效：同族投毒文件摄取
+        # 后被换回合法内容，毒版本标签（如 9.9）留在登记里，把索引内
+        # 合法文档按"过期版本"压分 0.45——幽灵登记在场外驱动排序。
         boost = {}
-        for meta in self.docs.values():
-            fam = meta["family"]
-            t = _ver_tuple(meta["version"])
+        for c in self.index.chunks:
+            fam = c["family"]
+            t = c["version_tuple"]
             if fam not in boost or t > boost[fam]:
                 boost[fam] = t
         return boost

@@ -415,6 +415,37 @@ class 登记库闭环回归(unittest.TestCase):
                      if n.startswith("manifest.json.corrupt-")]
         self.assertEqual(len(leftovers), 1)
 
+    def test_幽灵登记版本标签不驱动排序(self):
+        """0.1.8：version_boost 只统计当前入索引的文档——被指纹复核拦在
+        索引外的登记（changed_on_disk/unreadable/unreachable）版本标签
+        不得压低同族合法文档排名。此前 boost 遍历全量登记：同族投毒文件
+        摄取（毒版本合法封印）后被换回合法内容，毒版本标签留在登记里，
+        索引内合法文档被按「过期版本」压分 0.45——幽灵登记在场外驱动
+        排序，复现实测压幅 55%。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        clean_score = st.search("seal number", top_k=1)[0]["score"]
+        # 同族投毒文档：文件名带 v9.9、内容自称 version 9.9，摄取时
+        # 指纹与内容一致（毒版本合法封印入登记）
+        poison_name = "SOP-WH-001_Receiving_v9.9.txt"
+        _write_sop(self.sops, poison_name,
+                   SAMPLE.replace("2.3", "9.9"))
+        st.ingest_folder(self.sops)
+        # 毒文件被换回合法内容 → 指纹复核拦住，不入索引（0.1.7 防线）
+        _write_sop(self.sops, poison_name, SAMPLE)
+        st2 = store_mod.Store(self.data)
+        self.assertEqual(
+            [d for d in st2.list_documents()
+             if d["doc_id"] == poison_name][0]["integrity"],
+            "changed_on_disk")
+        self.assertNotIn(poison_name,
+                         {c["doc_id"] for c in st2.index.chunks})
+        # 幽灵登记的 9.9 不得进入 boost，合法文档排名不受压
+        fam = versions.doc_family(poison_name)
+        self.assertEqual(st2.version_boost().get(fam), (2, 3))
+        ghost_score = st2.search("seal number", top_k=1)[0]["score"]
+        self.assertAlmostEqual(ghost_score, clean_score, places=4)
+
 
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):

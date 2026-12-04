@@ -775,6 +775,56 @@ class 登记库闭环回归(unittest.TestCase):
         self.assertIn("same_version_different_content", types3)
 
 
+class 留痕出口回归(unittest.TestCase):
+    """0.1.16：装载/重建留痕（load_error、last_rebuild_dropped）此前有写
+    无读——_load 注释声称 surface 给操作者，但 MCP 工具回传零携带，重启后
+    操作者看到干净的空列表，无法分辨「从未摄取」「登记被毁」「判删」。
+    统一出口 registry_notice 必须让留痕在操作面现形。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.data = os.path.join(self.tmp, "data")
+        self.sops = os.path.join(self.tmp, "sops")
+        os.makedirs(self.sops)
+        _write_sop(self.sops, "SOP-WH-001_Receiving.txt", SAMPLE)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_干净库出口为空(self):
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        notice = st.registry_notice()
+        self.assertIsNone(notice["load_error"])
+        self.assertEqual(notice["dropped_last_rebuild"], [])
+
+    def test_损坏留痕经出口现形(self):
+        os.makedirs(self.data, exist_ok=True)
+        with open(os.path.join(self.data, "manifest.json"), "w",
+                  encoding="utf-8") as f:
+            f.write("{corrupted json!!")
+        st = store_mod.Store(self.data)
+        notice = st.registry_notice()
+        self.assertTrue(notice["load_error"])
+        self.assertIn("preserved", notice["load_error"])
+
+    def test_畸形条目留痕经出口现形(self):
+        os.makedirs(self.data, exist_ok=True)
+        with open(os.path.join(self.data, "manifest.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({"bad": {"path": 1}}, f)
+        st = store_mod.Store(self.data)
+        self.assertIn("malformed", st.registry_notice()["load_error"])
+
+    def test_判删留痕经出口现形(self):
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        os.remove(os.path.join(self.sops, "SOP-WH-001_Receiving.txt"))
+        st2 = store_mod.Store(self.data)  # 重建触发判删
+        self.assertEqual(st2.registry_notice()["dropped_last_rebuild"],
+                         ["SOP-WH-001_Receiving.txt"])
+
+
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):
         tmp = tempfile.mkdtemp()

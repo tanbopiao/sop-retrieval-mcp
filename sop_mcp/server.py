@@ -48,6 +48,8 @@ def ingest_documents(folder_path: str) -> dict:
         return {"error": lic["message"]}
     result = store.ingest_folder(folder_path)
     result["trial"] = lic["message"]
+    # v0.1.16: 装载/重建留痕统一出口——损坏降级与判删清单须在操作面现形
+    result["registry_notice"] = store.registry_notice()
     return result
 
 
@@ -75,20 +77,25 @@ def search_procedure(query: str, top_k: int = 5) -> dict:
             for h in hits
         ],
         "note": "Verify the version above is the one your operators should follow.",
+        # v0.1.16: 检索零结果时操作者须能分辨「无匹配」与「登记被毁/判删」
+        "registry_notice": store.registry_notice(),
     }
 
 
 @mcp.tool()
 def list_documents() -> dict:
     """List all loaded SOP documents with their detected versions."""
-    return {"documents": store.list_documents()}
+    # v0.1.16: 空列表不再沉默——损坏降级/判删留痕随回传现形
+    return {"documents": store.list_documents(),
+            "registry_notice": store.registry_notice()}
 
 
 @mcp.tool()
 def check_versions() -> dict:
     """Detect version conflicts: multiple versions of the same procedure
     loaded at once, which can cause operators to follow outdated steps."""
-    return {"conflicts": store.conflicts()}
+    return {"conflicts": store.conflicts(),
+            "registry_notice": store.registry_notice()}
 
 
 @mcp.tool()

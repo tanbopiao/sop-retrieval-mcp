@@ -363,6 +363,19 @@ class Store:
                                             c["doc_id"], {}).get("text_sha")}
         return versions.find_conflicts(indexed)
 
+    def registry_notice(self):
+        # v0.1.16: 装载/重建留痕此前有写无读——load_error（manifest 损坏
+        # 降级重建、畸形条目剔除）与 last_rebuild_dropped（文件判删）只
+        # 存在 Store 内部属性上，_load 注释声称「surface the failure so
+        # the operator can recover」「record it so the operator can see
+        # what silently disappeared」，但 MCP 工具回传零携带：重启后操作
+        # 者看到的是干净的空文档列表，无法分辨「从未摄取」「登记被毁」
+        # 还是「文件被判删」，注释宣称的恢复路径不可达（兜底注释当已留
+        # 痕同族——留痕写了没人读等于没留痕）。现统一出口：操作面各工具
+        # 回传携带 registry_notice，损坏留痕与判删清单现形。
+        return {"load_error": self.load_error,
+                "dropped_last_rebuild": list(self.last_rebuild_dropped)}
+
     def list_documents(self):
         changed = set(self.last_rebuild_changed)
         unreadable = set(self.last_rebuild_unreadable)

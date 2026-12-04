@@ -14,6 +14,7 @@ python3 -m unittest discover -s tests -t .    # 仓库根目录下运行
 
 | 日期 | 触发改动 | 回归结论 |
 | --- | --- | --- |
+| 2026-12-05 | 0.1.18 判删留痕易失覆盖：判删是破坏性操作（登记永久移除＋manifest 覆盖），但留痕只存易失的 last_rebuild_dropped——一次后续 rebuild 即覆盖、一次重启即归零，操作者错过当次就永久无迹（sop trial 0.1.17 留证固定名覆盖/重置零回传同族，复现 repro_sop_0343 修复前 3/4 HIT、修复后 0/4）；修复：判删历史改 append-only 持久台账 dropped_ledger.json（带时戳追加不覆盖，损坏隔离留证不阻塞启动，写失败降级内存留痕不阻塞判删），registry_notice 携带 dropped_history（total＋recent 截 20 条防膨胀）；unittest 57 测（新增判删历史持久留痕回归 5 例）＋E2E 全绿 | 判删历史持久留痕回归 5 例 |
 | 2026-11-28 | 首次建立 unittest 回归套件（原 tests 为脚本式，干净环境不可发现），覆盖版本抽取/分块检索/登记库闭环/防篡改指纹/试用闸五域 | 16 例全绿 |
 | 2026-12-02 | 0.1.2 引用一致性修复：related_passages 改紧邻段落＋出处标注 | 18 例＋E2E 全绿 |
 | 2026-12-02 | 0.1.3 manifest 损坏防静默清空：损坏文件保留作据＋load_error 报告；原子写防中断损坏；重建丢弃留痕（新增 3 例） | 21 例＋E2E 全绿 |

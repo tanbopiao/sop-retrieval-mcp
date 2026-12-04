@@ -825,6 +825,61 @@ class 留痕出口回归(unittest.TestCase):
                          ["SOP-WH-001_Receiving.txt"])
 
 
+class 判删历史持久留痕回归(unittest.TestCase):
+    """v0.1.18：判删是破坏性操作，留痕不得是易失的 last_rebuild_dropped
+    （一次后续 rebuild 即覆盖、一次重启即归零）——判删历史改 append-only
+    持久台账，registry_notice 携带（sop trial 0.1.17 留证覆盖同族封堵）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.data = os.path.join(self.tmp, "data")
+        self.sops = os.path.join(self.tmp, "sops")
+        os.makedirs(self.sops, exist_ok=True)
+        self.docA = _write_sop(self.sops, "A-规程.txt", SAMPLE)
+        self.docB = _write_sop(self.sops, "B-规程.txt",
+                               SAMPLE.replace("SOP-WH-001", "SOP-WH-002"))
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        self.st = st
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_判删入持久台账带时戳(self):
+        os.remove(self.docA)
+        self.st._rebuild()
+        hist = self.st.dropped_history
+        self.assertEqual([e["doc_id"] for e in hist], ["A-规程.txt"])
+        self.assertTrue(hist[0].get("dropped_at"))
+        self.assertTrue(os.path.exists(self.st.dropped_ledger_path))
+
+    def test_后续rebuild不覆盖判删历史(self):
+        os.remove(self.docA)
+        self.st._rebuild()
+        self.st.ingest_folder(self.sops)  # 触发再次 rebuild
+        self.assertEqual([e["doc_id"] for e in self.st.dropped_history],
+                         ["A-规程.txt"])
+
+    def test_重启后判删历史仍可读(self):
+        os.remove(self.docA)
+        self.st._rebuild()
+        st2 = store_mod.Store(self.data)
+        self.assertEqual([e["doc_id"] for e in st2.dropped_history],
+                         ["A-规程.txt"])
+
+    def test_出口携带判删历史读口径(self):
+        os.remove(self.docA)
+        self.st._rebuild()
+        dh = store_mod.Store(self.data).registry_notice()["dropped_history"]
+        self.assertEqual(dh["total"], 1)
+        self.assertEqual(dh["recent"][0]["doc_id"], "A-规程.txt")
+
+    def test_干净路径判删历史为空(self):
+        self.st.ingest_folder(self.sops)  # 无判删
+        self.assertEqual(self.st.dropped_history, [])
+        self.assertEqual(self.st.registry_notice()["dropped_history"]["total"], 0)
+
+
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):
         tmp = tempfile.mkdtemp()

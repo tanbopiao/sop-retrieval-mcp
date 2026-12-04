@@ -51,6 +51,13 @@ class Store:
         # Import-time writes used to crash the whole server (exit code 1).
         self.writable = _dir_writable(data_dir)
         self.manifest_path = os.path.join(data_dir, "manifest.json")
+        # v0.1.18: 判删是破坏性操作（登记永久移除＋manifest 覆盖），其留痕
+        # 不得是易失的 last_rebuild_dropped——一次后续 rebuild 即覆盖、一次
+        # 重启即归零，操作者错过当次就永久无迹（留证固定名覆盖/重置零回传
+        # 同族，sop trial 0.1.17 同族封堵）。判删历史改 append-only 持久
+        # 台账，带时戳追加不覆盖，registry_notice 携带。
+        self.dropped_ledger_path = os.path.join(data_dir, "dropped_ledger.json")
+        self.dropped_history = self._load_dropped_ledger()
         self.docs = {}       # doc_id -> meta
         self.load_error = None   # set when the stored manifest was unreadable
         self.last_rebuild_dropped = []  # docs dropped by the last rebuild
@@ -68,6 +75,41 @@ class Store:
         self._load()
 
     # ---------- persistence ----------
+    def _load_dropped_ledger(self):
+        """装载判删历史台账（append-only；损坏时隔离留证不阻塞启动）。"""
+        if not os.path.exists(self.dropped_ledger_path):
+            return []
+        try:
+            with open(self.dropped_ledger_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            return loaded if isinstance(loaded, list) else []
+        except (OSError, ValueError):
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            try:
+                os.replace(self.dropped_ledger_path,
+                           self.dropped_ledger_path + ".corrupt-" + stamp)
+            except OSError:
+                pass
+            return []
+
+    def _record_dropped(self, doc_ids):
+        """判删追加进持久台账（带时戳，append 不覆盖）。
+        台账写失败（目录转只读）降级为仅内存留痕，不阻塞判删主流程。"""
+        if not doc_ids:
+            return
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+        for doc_id in doc_ids:
+            self.dropped_history.append({"dropped_at": stamp, "doc_id": doc_id})
+        if not self.writable:
+            return
+        tmp_path = self.dropped_ledger_path + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(self.dropped_history, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, self.dropped_ledger_path)
+        except OSError:
+            pass
+
     def _load(self):
         if os.path.exists(self.manifest_path):
             try:
@@ -214,6 +256,9 @@ class Store:
             meta["chunks"] = len(chunks)
         self.index = index
         self.last_rebuild_dropped = dropped
+        # v0.1.18: 判删入持久台账——last_rebuild_dropped 只反映最近一次
+        # rebuild，历史判删须跨 rebuild、跨重启可追溯。
+        self._record_dropped(dropped)
         self.last_rebuild_changed = changed
         self.last_rebuild_unreadable = unreadable
         self.last_rebuild_unreachable = unreachable
@@ -374,7 +419,13 @@ class Store:
         # 痕同族——留痕写了没人读等于没留痕）。现统一出口：操作面各工具
         # 回传携带 registry_notice，损坏留痕与判删清单现形。
         return {"load_error": self.load_error,
-                "dropped_last_rebuild": list(self.last_rebuild_dropped)}
+                "dropped_last_rebuild": list(self.last_rebuild_dropped),
+                # v0.1.18: 判删历史持久留痕——跨 rebuild、跨重启可追溯
+                # （recent 截最近 20 条防回传膨胀，total 给全量口径）。
+                "dropped_history": {
+                    "total": len(self.dropped_history),
+                    "recent": list(self.dropped_history[-20:]),
+                }}
 
     def list_documents(self):
         changed = set(self.last_rebuild_changed)

@@ -296,10 +296,19 @@ class Store:
         }
 
     def remove_document(self, doc_id):
+        # v0.1.14: 删除是治理动作，不可持久化的删除是假删除——
+        # _save 失败后 writable=False 静默转内存模式，此前 remove 照常
+        # pop 内存登记并返回成功，不回传持久化状态；重启后 _load 从
+        # 磁盘重载，被删文档复活、过期程序版本重新可被检索（fail-unsafe）。
+        # 0.1.9 已给 ingest 口补 persisted 回传，remove 口同族漏修。
+        # 现补齐：降级模式下拒绝删除（fail-closed），成功路径回传 persisted。
+        if not self.writable:
+            return {"error": "store not writable: remove cannot be persisted, "
+                             "refused to avoid silent resurrection of %s" % doc_id}
         if doc_id in self.docs:
             self.docs.pop(doc_id)
             self._rebuild()
-            return {"removed": doc_id}
+            return {"removed": doc_id, "persisted": True}
         return {"error": "unknown document: %s" % doc_id}
 
     def version_boost(self):

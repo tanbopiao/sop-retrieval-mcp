@@ -689,6 +689,27 @@ class 登记库闭环回归(unittest.TestCase):
         finally:
             os.rmdir(os.path.join(self.data, "manifest.json.tmp"))
 
+    def test_删除回传持久化状态且降级拒绝(self):
+        """0.1.14：删除是治理动作，不可持久化的删除是假删除——
+        _save 失败后 writable=False 静默转内存模式，此前 remove_document
+        照常 pop 内存登记并返回成功、不回传持久化状态，重启后被删文档
+        从磁盘重载复活、过期程序版本重新可被检索（fail-unsafe）。现修：
+        降级模式拒绝删除（fail-closed），成功路径回传 persisted=True。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        # 降级模式：删除须被拒绝并留 error，不得照常成功
+        st.writable = False
+        r = st.remove_document("SOP-WH-002_Putaway.txt")
+        self.assertIn("error", r)
+        self.assertIn("SOP-WH-002_Putaway.txt", st.docs)  # 未被删
+        # 可写模式：正常删除回传 persisted，重启不复活
+        st.writable = True
+        r2 = st.remove_document("SOP-WH-002_Putaway.txt")
+        self.assertTrue(r2["persisted"])
+        self.assertNotIn("SOP-WH-002_Putaway.txt", st.docs)
+        st2 = store_mod.Store(self.data)
+        self.assertNotIn("SOP-WH-002_Putaway.txt", st2.docs)
+
     def test_同版本异内容摄取后冲突现形(self):
         """0.1.13 端到端：同族同版本不同内容的两份文档摄取后，
         conflicts() 须报 same_version_different_content；同内容双格式

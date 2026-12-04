@@ -14,6 +14,7 @@ python3 -m unittest discover -s tests -t .    # 仓库根目录下运行
 
 | 日期 | 触发改动 | 回归结论 |
 | --- | --- | --- |
+| 2026-12-05 | 0.1.19 半截 JSON 损坏留证短路：0.1.17 损坏留证分支只覆盖「合法 JSON 但形状畸形」，非法 JSON（半截/损坏）在 get_license 内被 except Exception: pass 静默覆盖重签——留证分支对最需要它的场景不可达，零留证零回传、试用时钟被静默重置（constraint-runtime 0.8.0 覆盖写零防线同族，复现 repro_sop_0735 修复前 2/3 HIT、修复后 0/3）；修复：get_license 对「存在但解析失败」改响亮失败（LicenseUnreadableError，不覆盖不重签），check_trial 捕获后走既有留证＋回传路径（时戳留证＋同秒去重＋license_notice 当次与跨次持续可见，语义与 0.1.17 完全一致）；license 签发写入改 tmp+fsync+os.replace 原子替换（中断半截写不再销毁原文件，且残留损坏件下次启动走留证分支可见）；unittest 62 测（新增半截 JSON 损坏留证回归 5 例：当次留证回传、跨次持续可见、两次损坏两份留证、get_license 响亮失败不覆盖、原子写零 tmp 残迹）全绿 | 半截 JSON 损坏留证回归 5 例 |
 | 2026-12-05 | 0.1.18 判删留痕易失覆盖：判删是破坏性操作（登记永久移除＋manifest 覆盖），但留痕只存易失的 last_rebuild_dropped——一次后续 rebuild 即覆盖、一次重启即归零，操作者错过当次就永久无迹（sop trial 0.1.17 留证固定名覆盖/重置零回传同族，复现 repro_sop_0343 修复前 3/4 HIT、修复后 0/4）；修复：判删历史改 append-only 持久台账 dropped_ledger.json（带时戳追加不覆盖，损坏隔离留证不阻塞启动，写失败降级内存留痕不阻塞判删），registry_notice 携带 dropped_history（total＋recent 截 20 条防膨胀）；unittest 57 测（新增判删历史持久留痕回归 5 例）＋E2E 全绿 | 判删历史持久留痕回归 5 例 |
 | 2026-11-28 | 首次建立 unittest 回归套件（原 tests 为脚本式，干净环境不可发现），覆盖版本抽取/分块检索/登记库闭环/防篡改指纹/试用闸五域 | 16 例全绿 |
 | 2026-12-02 | 0.1.2 引用一致性修复：related_passages 改紧邻段落＋出处标注 | 18 例＋E2E 全绿 |

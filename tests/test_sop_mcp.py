@@ -990,3 +990,74 @@ class 试用闸回归(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 半截JSON损坏留证回归(unittest.TestCase):
+    """0.1.19：非法 JSON（半截/损坏）此前在 get_license 内被静默覆盖重签，
+    0.1.17 损坏留证分支对最需要它的场景不可达——零留证零回传、试用时钟
+    被静默重置（constraint-runtime 0.8.0 覆盖写零防线同族）。修复后非法
+    JSON 与合法畸形同样走留证＋回传路径；license 写入改原子替换。"""
+
+    def test_半截JSON损坏留证且回传(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "license.json"), "w") as f:
+                f.write('{"installed_at": "2026-12-05", "exp')  # 半截
+            r = trial.check_trial(tmp)
+            ev = [f for f in os.listdir(tmp)
+                  if f.startswith("license.json.corrupt")]
+            self.assertEqual(len(ev), 1, "半截损坏件必须留证")
+            self.assertIn("license_notice", r, "当次回传必须携带损坏通知")
+            self.assertIn("corrupt", r["license_notice"])
+            self.assertTrue(os.path.exists(os.path.join(tmp, "license.json")))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_半截JSON损坏跨次持续可见(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "license.json"), "w") as f:
+                f.write('{"exp')  # 半截
+            trial.check_trial(tmp)
+            r2 = trial.check_trial(tmp)  # 之后正常许可
+            self.assertTrue(r2["ok"])
+            self.assertIn("license_notice", r2, "损坏历史须跨次持续可见")
+            self.assertIn("corrupt", r2["license_notice"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_半截JSON两次损坏两份留证(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            for _ in range(2):
+                with open(os.path.join(tmp, "license.json"), "w") as f:
+                    f.write('{"ex')
+                trial.check_trial(tmp)
+            ev = [f for f in os.listdir(tmp)
+                  if f.startswith("license.json.corrupt")]
+            self.assertEqual(len(ev), 2, "同秒两次损坏不得共用或覆盖留证")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_get_license对半截JSON响亮失败不覆盖(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "license.json"), "w") as f:
+                f.write('{"exp')
+            with self.assertRaises(trial.LicenseUnreadableError):
+                trial.get_license(tmp)
+            # 原损坏件未被覆盖销毁（留证前提）
+            with open(os.path.join(tmp, "license.json")) as f:
+                self.assertEqual(f.read(), '{"exp')
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_签发写入原子不留tmp残迹(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            trial.get_license(tmp)
+            self.assertTrue(os.path.exists(os.path.join(tmp, "license.json")))
+            leftovers = [f for f in os.listdir(tmp) if ".tmp-" in f]
+            self.assertEqual(leftovers, [], "原子写不得残留 tmp 文件")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

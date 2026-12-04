@@ -8,6 +8,16 @@ import datetime
 TRIAL_DAYS = 30
 
 
+class LicenseUnreadableError(Exception):
+    """license.json exists but is not parseable JSON (0.1.19).
+
+    The caller (check_trial's corruption branch) must get a chance to
+    preserve the file as evidence BEFORE anything overwrites it —
+    silently reissuing inside get_license used to short-circuit the
+    whole 0.1.17 evidence path for exactly the worst case (half-written
+    JSON), leaving zero trace and a silently reset trial clock."""
+
+
 def _data_dir(data_dir):
     try:
         os.makedirs(data_dir, exist_ok=True)
@@ -16,14 +26,29 @@ def _data_dir(data_dir):
     return os.path.join(data_dir, "license.json")
 
 
+def _atomic_write_json(path, payload):
+    """tmp + fsync + os.replace (0.1.19): an interrupted in-place
+    open("w") write used to destroy the previous file mid-write."""
+    tmp = path + ".tmp-" + str(os.getpid()) + "-" + str(int(time.time()))
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 def get_license(data_dir):
     path = _data_dir(data_dir)
     if os.path.exists(path):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except Exception:
-            pass
+        except Exception as e:
+            # 0.1.19: a present-but-unparseable license.json is no longer
+            # silently overwritten here — raise and let check_trial's
+            # corruption branch preserve evidence and reissue visibly.
+            raise LicenseUnreadableError(
+                "license.json exists but is not parseable: %s" % e)
     now = time.time()
     lic = {
         "installed_at": datetime.datetime.utcfromtimestamp(now).strftime("%Y-%m-%d"),
@@ -32,8 +57,7 @@ def get_license(data_dir):
         "type": "free-evaluation",
     }
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(lic, f, indent=2)
+        _atomic_write_json(path, lic)
     except OSError:
         pass  # read-only FS: serve the computed license without persisting
     return lic
@@ -73,7 +97,14 @@ def _corrupt_evidence(data_dir):
 
 
 def check_trial(data_dir):
-    lic = get_license(data_dir)
+    try:
+        lic = get_license(data_dir)
+    except LicenseUnreadableError:
+        # 0.1.19: unparseable JSON now reaches the corruption branch too —
+        # preserve evidence, reissue, and surface the notice (the 0.1.17
+        # path was unreachable for this case: get_license used to silently
+        # overwrite the corrupt file before check_trial ever saw it).
+        lic = None
     expires = _parse_expires(lic)
     notice = None
     if expires is None:
@@ -87,6 +118,7 @@ def check_trial(data_dir):
         # license was destroyed and the trial clock silently reset" —
         # preserving the file as evidence is not surfacing if no tool
         # ever reports it (0.1.16 same family: 留痕写了没人读等于没留痕).
+        # 0.1.19: unparseable-JSON corruption reaches this branch as well.
         stamp = time.strftime("%Y%m%d-%H%M%S")
         src = _data_dir(data_dir)
         base = src + ".corrupt-" + stamp
@@ -102,7 +134,10 @@ def check_trial(data_dir):
             os.replace(src, candidate)
         except OSError:
             evidence_name = None  # read-only FS: nothing was preserved
-        lic = get_license(data_dir)
+        try:
+            lic = get_license(data_dir)
+        except LicenseUnreadableError:
+            lic = None  # cannot happen: src was just moved away
         expires = _parse_expires(lic)
         if expires is None:   # read-only FS: last resort, synthesize
             expires = datetime.datetime.utcnow() + datetime.timedelta(days=TRIAL_DAYS)

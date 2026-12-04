@@ -48,6 +48,10 @@ def ingest_documents(folder_path: str) -> dict:
         return {"error": lic["message"]}
     result = store.ingest_folder(folder_path)
     result["trial"] = lic["message"]
+    # v0.1.17: 试用闸损坏重发留痕接入操作面——许可被毁重置试用时钟时
+    # 操作者须能分辨，trial_status 整包已携带，ingest 口补接线
+    if lic.get("license_notice"):
+        result["license_notice"] = lic["license_notice"]
     # v0.1.16: 装载/重建留痕统一出口——损坏降级与判删清单须在操作面现形
     result["registry_notice"] = store.registry_notice()
     return result

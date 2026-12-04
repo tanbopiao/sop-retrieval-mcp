@@ -853,13 +853,71 @@ class 试用闸回归(unittest.TestCase):
                 r = trial.check_trial(tmp)  # 不得抛异常
                 self.assertTrue(r["ok"])
                 self.assertGreater(r["days_left"], 0)
-                # 畸形件保留作据，新许可重新签发
-                self.assertTrue(os.path.exists(
-                    os.path.join(tmp, "license.json.corrupt")))
+                # 畸形件保留作据（0.1.17 起带时戳），新许可重新签发
+                ev = [f for f in os.listdir(tmp)
+                      if f.startswith("license.json.corrupt")]
+                self.assertEqual(len(ev), 1)
                 self.assertTrue(os.path.exists(
                     os.path.join(tmp, "license.json")))
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_留证时戳化不覆盖(self):
+        """0.1.17：畸形许可留证此前用固定名 .corrupt，同一数据目录
+        第二次损坏时 os.replace 覆盖第一次留证（store.py manifest 留证
+        0.1.3 起即带时戳，试用闸同族漏改）——改带时戳留证，同秒损坏
+        加去重序号，两次损坏两份留证并存。"""
+        tmp = tempfile.mkdtemp()
+        try:
+            for _ in range(2):
+                with open(os.path.join(tmp, "license.json"), "w") as f:
+                    json.dump({"expires_at": "not-a-date"}, f)
+                trial.check_trial(tmp)
+            ev = [f for f in os.listdir(tmp)
+                  if f.startswith("license.json.corrupt")]
+            self.assertEqual(len(ev), 2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_损坏重发当次留痕(self):
+        """0.1.17：畸形许可保留作据、新许可重新签发后，check_trial
+        回传零携带——操作者看到干净的全新 30 天试用，无法分辨「正常
+        首签」与「许可被毁后试用时钟被重置」（0.1.16 留痕有写无读同族：
+        留证写了没人读等于没留痕）。当次回传须携带 license_notice。"""
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "license.json"), "w") as f:
+                json.dump({"expires_at": "not-a-date"}, f)
+            r = trial.check_trial(tmp)
+            self.assertIn("license_notice", r)
+            self.assertIn("corrupt", r["license_notice"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_损坏留痕跨次持久(self):
+        """0.1.17：留证文件在重发后仍在数据目录，此后每次正常调用也
+        须携带 license_notice——损坏历史不因重发而在操作面消失。"""
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "license.json"), "w") as f:
+                json.dump({"expires_at": "not-a-date"}, f)
+            trial.check_trial(tmp)
+            r2 = trial.check_trial(tmp)  # 之后正常许可
+            self.assertTrue(r2["ok"])
+            self.assertIn("license_notice", r2)
+            self.assertIn("corrupt", r2["license_notice"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_干净路径零噪音(self):
+        """0.1.17：从未损坏过的数据目录，check_trial 回传不携带
+        license_notice——留痕只在有据可依时出现，不误报。"""
+        tmp = tempfile.mkdtemp()
+        try:
+            r = trial.check_trial(tmp)
+            self.assertNotIn("license_notice", r)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_过期判定(self):
         tmp = tempfile.mkdtemp()

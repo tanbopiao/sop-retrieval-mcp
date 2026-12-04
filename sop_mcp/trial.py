@@ -56,24 +56,76 @@ def _parse_expires(lic):
         return None
 
 
+def _corrupt_evidence(data_dir):
+    """Newest preserved corrupt-license evidence file, or None (0.1.17).
+
+    Evidence files survive the reissue, so the corruption stays visible
+    on every later call too — not just the call that did the reissue.
+    The stamp suffix sorts chronologically; the legacy fixed name
+    (0.1.10 ``license.json.corrupt``) matches the same prefix."""
+    d = os.path.dirname(_data_dir(data_dir))
+    try:
+        cands = sorted(f for f in os.listdir(d)
+                       if f.startswith("license.json.corrupt"))
+    except OSError:
+        return None
+    return cands[-1] if cands else None
+
+
 def check_trial(data_dir):
     lic = get_license(data_dir)
     expires = _parse_expires(lic)
+    notice = None
     if expires is None:
-        # malformed persisted license: preserve it as evidence, reissue
+        # malformed persisted license: preserve it as evidence, reissue.
+        # 0.1.17: the evidence name is stamped (.corrupt-<stamp>) — the
+        # old fixed .corrupt name let a second corruption overwrite the
+        # first evidence (store.py's manifest preservation has used the
+        # stamped pattern since 0.1.3; the trial gate is the same family
+        # and was missed). And the reissue itself is now surfaced: the
+        # operator must be able to tell a clean first issue from "the
+        # license was destroyed and the trial clock silently reset" —
+        # preserving the file as evidence is not surfacing if no tool
+        # ever reports it (0.1.16 same family: 留痕写了没人读等于没留痕).
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        src = _data_dir(data_dir)
+        base = src + ".corrupt-" + stamp
+        # same-second corruptions must not collide on one evidence name:
+        # pick the first free -N suffix instead of letting os.replace
+        # silently overwrite the earlier evidence
+        candidate, n = base, 2
+        while os.path.exists(candidate):
+            candidate = "%s-%d" % (base, n)
+            n += 1
+        evidence_name = os.path.basename(candidate)
         try:
-            os.replace(_data_dir(data_dir),
-                       _data_dir(data_dir) + ".corrupt")
+            os.replace(src, candidate)
         except OSError:
-            pass
+            evidence_name = None  # read-only FS: nothing was preserved
         lic = get_license(data_dir)
         expires = _parse_expires(lic)
         if expires is None:   # read-only FS: last resort, synthesize
             expires = datetime.datetime.utcnow() + datetime.timedelta(days=TRIAL_DAYS)
             lic = {"expires_at": expires.strftime("%Y-%m-%d"),
                    "type": "free-evaluation"}
+        if evidence_name:
+            notice = ("license.json was unreadable; preserved as %s; "
+                      "a fresh evaluation license was issued."
+                      % evidence_name)
+        else:
+            notice = ("license.json was unreadable and could not be "
+                      "preserved; a fresh evaluation license was issued.")
+    if notice is None:
+        # 0.1.17: durable half of the notice — as long as corrupt-license
+        # evidence exists in the data dir, every later call (including a
+        # perfectly valid license) still reports the past corruption
+        # instead of presenting a clean trial history.
+        ev = _corrupt_evidence(data_dir)
+        if ev:
+            notice = ("license.json was corrupt on a previous start; "
+                      "evidence preserved as %s." % ev)
     days_left = (expires - datetime.datetime.utcnow()).days
-    return {
+    r = {
         "ok": days_left >= 0,
         "days_left": max(days_left, 0),
         "expires_at": lic["expires_at"],
@@ -84,3 +136,6 @@ def check_trial(data_dir):
                     "Trial expired on %s. Contact us to upgrade to the "
                     "managed production version." % lic["expires_at"]),
     }
+    if notice:
+        r["license_notice"] = notice
+    return r

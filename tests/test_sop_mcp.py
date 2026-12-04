@@ -710,6 +710,37 @@ class 登记库闭环回归(unittest.TestCase):
         st2 = store_mod.Store(self.data)
         self.assertNotIn("SOP-WH-002_Putaway.txt", st2.docs)
 
+    def test_删除过程中保存失败不谎报成功(self):
+        """0.1.15：0.1.14 只挡「进班时已降级」，但 _rebuild 末尾的 _save
+        可能在删除过程中失败（磁盘中途转只读，OSError 静默置
+        writable=False）——此前 persisted=True 硬编码，保存失败也照报
+        成功，重启后从旧 manifest 重载、被删文档复活。现修：删除后核验
+        真实持久化结果，保存失败即回滚内存登记并报错，不伪装成功。"""
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        # 用目录占位 manifest.json.tmp，让 _save 的 open(tmp,'w') 真实
+        # OSError（root 下 chmod 拦不住写，这是无特权环境的最小手段）
+        blocker = os.path.join(self.data, "manifest.json.tmp")
+        os.makedirs(blocker)
+        try:
+            r = st.remove_document("SOP-WH-002_Putaway.txt")
+            self.assertFalse(r.get("persisted"))
+            self.assertNotIn("removed", r)
+            self.assertIn("error", r)
+            self.assertIn("rolled back", r["error"])
+            # 回滚：内存登记与磁盘旧账一致，文档仍在且可检索
+            self.assertIn("SOP-WH-002_Putaway.txt", st.docs)
+        finally:
+            shutil.rmtree(blocker, ignore_errors=True)
+        # 恢复可写后正常删除不受影响（新实例重新探测可写；manifest 未被
+        # 更新，文档仍在登记中）
+        st1 = store_mod.Store(self.data)
+        self.assertIn("SOP-WH-002_Putaway.txt", st1.docs)
+        r2 = st1.remove_document("SOP-WH-002_Putaway.txt")
+        self.assertTrue(r2["persisted"])
+        st2 = store_mod.Store(self.data)
+        self.assertNotIn("SOP-WH-002_Putaway.txt", st2.docs)
+
     def test_同版本异内容摄取后冲突现形(self):
         """0.1.13 端到端：同族同版本不同内容的两份文档摄取后，
         conflicts() 须报 same_version_different_content；同内容双格式

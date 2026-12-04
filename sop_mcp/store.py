@@ -306,8 +306,22 @@ class Store:
             return {"error": "store not writable: remove cannot be persisted, "
                              "refused to avoid silent resurrection of %s" % doc_id}
         if doc_id in self.docs:
-            self.docs.pop(doc_id)
+            meta = self.docs.pop(doc_id)
             self._rebuild()
+            # v0.1.15: 0.1.14 只挡「进班时已降级」，但 _rebuild 末尾的
+            # _save 可能在删除过程中失败（磁盘中途转只读，OSError 静默
+            # 置 writable=False）——此前 persisted=True 是硬编码，保存
+            # 失败也照报成功，重启后 _load 从旧 manifest 重载，被删文档
+            # 复活（与 ingest 口回传 persisted=self.writable 的实时口径
+            # 不对等，同族多路径防线不一致）。现删除后核验真实持久化
+            # 结果：保存失败即回滚内存登记（与磁盘旧账保持一致）并报错，
+            # 不伪装成功。
+            if not self.writable:
+                self.docs[doc_id] = meta
+                self._rebuild()
+                return {"error": "store not writable: remove could not be "
+                                 "persisted, rolled back to avoid silent "
+                                 "resurrection of %s" % doc_id}
             return {"removed": doc_id, "persisted": True}
         return {"error": "unknown document: %s" % doc_id}
 

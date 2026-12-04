@@ -35,3 +35,4 @@ python3 -m unittest discover -s tests -t .    # 仓库根目录下运行
 2. **重复摄取跳过回归**：未改动的文件按 sha256 指纹跳过，保证幂等；
 3. **持久化重建回归**：manifest 重建后检索结果必须一致；
 4. 新增行为先加回归用例再改实现（红→绿）。
+| 2026-12-04 | 0.1.15 删除口 persisted 谎报（0.1.14 同族未修面）：0.1.14 只挡「进班时已降级」（前置 writable 检查），但 _rebuild 末尾的 _save 可能在删除过程中失败（磁盘中途转只读，OSError 静默置 writable=False）——persisted=True 是硬编码，保存失败也照报成功，重启后 _load 从旧 manifest 重载、被删文档复活；ingest 口回传 persisted=self.writable（_save 之后取实时值）口径正确，删除口同族多路径防线不对等——改删除后核验真实持久化结果，保存失败即回滚内存登记（与磁盘旧账一致）并报错不伪装成功（新增 1 例） | 44 例＋E2E＋压测＋只读降级全绿 |

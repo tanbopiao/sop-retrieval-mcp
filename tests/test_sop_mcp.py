@@ -78,6 +78,54 @@ class 版本抽取回归(unittest.TestCase):
         }
         self.assertEqual(len(versions.find_conflicts(docs)), 1)
 
+    def test_同族同版本异内容记冲突(self):
+        """0.1.13：find_conflicts 旧判据 len(versions) > 1 只认「多版本」，
+        同族两份文档版本标签相同（改版没 bump 版本号）时零告警——
+        两套不同程序穿同一版本外衣恰恰是操作员拿错程序的高危场景。
+        内容指纹不同须记 same_version_different_content 冲突。"""
+        docs = {
+            "a.txt": {"family": "sop", "version": "2.1",
+                      "text_sha": "aaaa00000001"},
+            "b.txt": {"family": "sop", "version": "2.1",
+                      "text_sha": "bbbb00000002"},
+        }
+        confs = versions.find_conflicts(docs)
+        self.assertEqual([c["type"] for c in confs],
+                         ["same_version_different_content"])
+        self.assertEqual(confs[0]["version"], "2.1")
+        self.assertEqual(sorted(confs[0]["documents"]), ["a.txt", "b.txt"])
+
+    def test_同族同版本同内容不误报(self):
+        """0.1.13：同一份程序存成两种格式（字节 sha 必不同，内容指纹
+        相同）不得被记成冲突——字节指纹做不了这个判断，内容指纹可以。"""
+        docs = {
+            "a.txt": {"family": "sop", "version": "2.1",
+                      "text_sha": "aaaa00000001"},
+            "b.md": {"family": "sop", "version": "2.1",
+                     "text_sha": "aaaa00000001"},
+        }
+        self.assertEqual(versions.find_conflicts(docs), [])
+
+    def test_缺指纹条目同版本不猜冲突(self):
+        """0.1.13：旧版条目缺 text_sha 时不得凭空猜冲突（静默而非误报），
+        与「兜旧版」重建补齐路径配合：补齐后检测即生效。"""
+        docs = {
+            "a.txt": {"family": "sop", "version": "2.1"},
+            "b.md": {"family": "sop", "version": "2.1",
+                     "text_sha": "bbbb00000002"},
+        }
+        self.assertEqual(versions.find_conflicts(docs), [])
+
+    def test_冲突报告版本按数值排序(self):
+        """0.1.13 附带面：报告 versions 列表按字符串排序时 "10.0" 排在
+        "9.0" 前，报告口径失真——改数值排序。"""
+        docs = {
+            "a.txt": {"family": "sop", "version": "9.0"},
+            "b.txt": {"family": "sop", "version": "10.0"},
+        }
+        confs = versions.find_conflicts(docs)
+        self.assertEqual(confs[0]["versions"], ["9.0", "10.0"])
+
 
 class 分块与检索回归(unittest.TestCase):
     def test_分节(self):
@@ -640,6 +688,39 @@ class 登记库闭环回归(unittest.TestCase):
             self.assertFalse(r2["persisted"])
         finally:
             os.rmdir(os.path.join(self.data, "manifest.json.tmp"))
+
+    def test_同版本异内容摄取后冲突现形(self):
+        """0.1.13 端到端：同族同版本不同内容的两份文档摄取后，
+        conflicts() 须报 same_version_different_content；同内容双格式
+        不误报；旧版 manifest（无 text_sha）经重建补齐后检测生效。"""
+        _write_sop(self.sops, "SOP-WH-001_Receiving_v2.3.md",
+                   SAMPLE.replace("exceeds 8 degrees",
+                                  "exceeds 9 degrees"))
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        types = {c["type"] for c in st.conflicts()}
+        self.assertIn("same_version_different_content", types)
+        # 同内容双格式：字节不同、内容相同 → 不误报
+        _write_sop(self.sops, "SOP-WH-003_Shipping.txt",
+                   SAMPLE.replace("RECEIVING", "SHIPPING"))
+        _write_sop(self.sops, "SOP-WH-003_Shipping.md",
+                   SAMPLE.replace("RECEIVING", "SHIPPING"))
+        st2 = store_mod.Store(self.data)
+        st2.ingest_folder(self.sops)
+        for c in st2.conflicts():
+            if c["type"] == "same_version_different_content":
+                self.assertNotIn("SOP-WH-003_Shipping.md",
+                                 c["documents"])
+        # 旧版 manifest 兜旧版：抹掉 text_sha 后重建补齐，检测仍生效
+        for meta in st2.docs.values():
+            meta.pop("text_sha", None)
+        with open(os.path.join(self.data, "manifest.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(st2.docs, f)
+        st3 = store_mod.Store(self.data)
+        self.assertTrue(all(m.get("text_sha") for m in st3.docs.values()))
+        types3 = {c["type"] for c in st3.conflicts()}
+        self.assertIn("same_version_different_content", types3)
 
 
 class 试用闸回归(unittest.TestCase):

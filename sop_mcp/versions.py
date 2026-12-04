@@ -44,16 +44,27 @@ def doc_family(filename):
     return stem.lower().strip("_- ")
 
 
+def _ver_sort_key(v):
+    """Numeric sort key for version strings: "10.0" must sort after
+    "9.0" in reports (lexicographic order put 10.0 first, 0.1.13)."""
+    try:
+        return tuple(int(p) for p in v.split("."))
+    except Exception:
+        return (0,)
+
+
 def find_conflicts(docs):
     """Given registry of docs {doc_id: meta}, return list of conflict dicts:
-    same family with multiple versions, or explicit supersedes warnings."""
+    same family with multiple versions, same version with different
+    content, or explicit supersedes warnings."""
     families = {}
     for doc_id, meta in docs.items():
         fam = meta["family"]
         families.setdefault(fam, []).append((doc_id, meta))
     conflicts = []
     for fam, members in families.items():
-        versions = sorted({m["version"] for _, m in members})
+        versions = sorted({m["version"] for _, m in members},
+                          key=_ver_sort_key)
         # same procedure in multiple formats with identical version is not
         # a conflict (likely the same document saved twice)
         if len(members) > 1 and len(versions) > 1:
@@ -66,4 +77,35 @@ def find_conflicts(docs):
                           "search_procedure returns the highest version by default; "
                           "remove outdated files to avoid operator confusion.",
             })
+        # 0.1.13: same version label, different content. The old check
+        # only fired on len(versions) > 1, so a rewrite that forgot to
+        # bump the version (two different procedures both labelled 2.1)
+        # passed silently — exactly the operator-confusion risk this
+        # report exists to surface. The sealed file sha cannot make this
+        # call (identical text in two formats has different bytes), so
+        # the verdict uses the whitespace-normalized text fingerprint
+        # sealed at ingest. Entries without a fingerprint (legacy
+        # manifests before backfill) stay silent rather than guess.
+        by_version = {}
+        for doc_id, m in members:
+            by_version.setdefault(m["version"], []).append(doc_id)
+        for ver, group in sorted(by_version.items(),
+                                 key=lambda kv: _ver_sort_key(kv[0])):
+            if len(group) < 2:
+                continue
+            fps = {docs[d].get("text_sha") for d in group
+                   if docs[d].get("text_sha")}
+            if len(fps) > 1:
+                conflicts.append({
+                    "family": fam,
+                    "type": "same_version_different_content",
+                    "documents": group,
+                    "version": ver,
+                    "advice": "Documents share version %s but their "
+                              "content differs. One of them was revised "
+                              "without bumping the version number; "
+                              "determine which procedure is current, "
+                              "fix its version label and remove the "
+                              "stale copy." % ver,
+                })
     return conflicts

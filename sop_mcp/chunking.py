@@ -101,6 +101,20 @@ def chunk_text(text, target=CHUNK_TARGET, overlap=CHUNK_OVERLAP):
     return chunks
 
 
+def text_fingerprint(text):
+    """Stable content fingerprint over extracted text (0.1.13).
+
+    The sealed sha256 covers raw file bytes, which cannot tell whether
+    two same-version documents carry the same procedure: the identical
+    text saved as .txt and .md has different bytes but identical
+    content, while two rewrites that forgot to bump the version have
+    different content behind the same version label. A whitespace-
+    normalized text hash gives the conflict detector a content-level
+    discriminator that file bytes cannot provide."""
+    norm = re.sub(r"\s+", " ", text or "").strip()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12]
+
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 

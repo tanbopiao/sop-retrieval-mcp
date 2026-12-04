@@ -192,6 +192,20 @@ class Store:
             if sha_now != meta.get("sha"):
                 changed.append(doc_id)
                 continue
+            # 0.1.13: backfill the content fingerprint for legacy
+            # manifest entries (registered before text_sha existed).
+            # The sealed byte sha just proved the on-disk content is
+            # the one that was ingested, so the freshly read text is
+            # exactly what the fingerprint should seal. A failed read
+            # leaves the field absent: the conflict detector stays
+            # silent for that entry rather than guess.
+            if not meta.get("text_sha"):
+                try:
+                    with open(path, "r", encoding="utf-8",
+                              errors="replace") as f:
+                        meta["text_sha"] = chunking.text_fingerprint(f.read())
+                except OSError:
+                    pass
             for c in chunks:
                 c["family"] = meta["family"]
                 c["version"] = meta["version"]
@@ -256,6 +270,12 @@ class Store:
             meta = {
                 "path": os.path.abspath(path),
                 "sha": sha,
+                # 0.1.13: content-level fingerprint (whitespace-normalized
+                # extracted text). The byte sha cannot tell "same procedure
+                # saved in two formats" from "two different procedures
+                # wearing the same version label"; the conflict detector
+                # needs the former to stay silent and the latter to fire.
+                "text_sha": chunking.text_fingerprint(text),
                 "family": versions.doc_family(name),
                 "version": versions.extract_version(text, name),
                 "effective_date": versions.extract_effective_date(text),
@@ -311,8 +331,13 @@ class Store:
         indexed = {}
         for c in self.index.chunks:
             if c["doc_id"] not in indexed:
+                # 0.1.13: thread the content fingerprint through so
+                # find_conflicts can tell same-content format duplicates
+                # from same-version content conflicts.
                 indexed[c["doc_id"]] = {"family": c["family"],
-                                        "version": c["version"]}
+                                        "version": c["version"],
+                                        "text_sha": self.docs.get(
+                                            c["doc_id"], {}).get("text_sha")}
         return versions.find_conflicts(indexed)
 
     def list_documents(self):

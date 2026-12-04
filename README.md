@@ -131,11 +131,13 @@ site — with the full works catalog and background — lives at
 | 检索可溯源：每条答案必须带出处，操作员先核验再执行 | `retrieval.BM25Index.search` 返回 doc_id/version/section 出处 |
 | 防篡改现形：文件改动即指纹失配，重索引不静默覆盖 | `store.Store` 按 sha256[:12] 指纹跳过未变文件，改动即现形 |
 | 旧版让位：同族多版本并存时，高版本加权靠前并标记冲突 | `search(version_boost=...)` 惩罚旧版，`find_conflicts` 记冲突 |
+| 同版异容现形：改版没升版本号（两套程序同标 2.1）按内容指纹记冲突，同程序双格式不误报 | `find_conflicts` 按 `text_sha` 内容指纹判 `same_version_different_content` |
 | 试用有闸：先试后买，期限与状态可查 | `trial.get_license/check_trial` 30 天评估闸 |
 | 回归铁律：改动后历史用例必须全绿 | `tests/test_sop_mcp.py` 16 例五域回归＋`tests/regression.md` |
 
 ## 版本记录
 
+- **0.1.13**：同族同版本异内容冲突漏报修复——`find_conflicts` 旧判据只认「多版本」（`len(versions) > 1`），同族两份文档版本标签相同（改版没 bump 版本号）时零告警，两套不同程序穿同一版本外衣恰是操作员拿错程序的高危场景；字节 sha 分不清「同程序双格式」（字节必不同）与「同版本异内容」。摄取时补封内容级指纹 `text_sha`（空白归一化文本哈希），冲突检测按内容指纹记 `same_version_different_content` 新冲突类型，同内容双格式不误报；旧版 manifest 缺指纹在重建时兜旧版补齐（指纹读取失败保持静默不猜）。附带修复冲突报告版本列表按字符串排序（"10.0" 排 "9.0" 前）的口径失真。新增 5 例回归，42 例＋E2E＋压测＋只读降级全绿。
 - **0.1.5**：重建路径对「文件存在但暂不可读」与「文件已删除」分流处置——此前两者混为一谈，权限收紧、挂载未就绪等瞬时故障在启动重建时被当作已删除，登记被清除且 manifest 被覆盖落盘，一次瞬时故障即可销毁全部登记证据（fail-destroy）。现暂不可读按 fail-closed 保留登记、不进索引，`last_rebuild_unreadable` 留痕，`list_documents` 以 `integrity: unreadable` 标记，源文件恢复后重新摄取即恢复。同时给指纹复核读取加守卫：文件在分块成功后、指纹读取前被替换（TOCTOU）时，裸读取的 OSError 曾打崩整个 Store 构造、单个竞态文档让服务器启动即挂，现降级为 unreadable 显式留痕；摄取路径的指纹读取同加守卫。新增 2 例回归，24 例＋E2E 全绿。
 - **0.1.4**：重建索引时重算文档 sha256 指纹与登记比对——此前登记后同名文件被整体替换，索引照新内容建、检索结果却仍标 manifest 里的旧版本号，登记指纹与实际内容静默脱节零留痕（「封印后对象可变不复核」在注册表层的翻版）。现替换件拒绝进索引、登记指纹不被静默覆盖，`last_rebuild_changed` 留痕，`list_documents` 以 `integrity: changed_on_disk` 标记，重新摄取确认后恢复可检索。新增 1 例回归，22 例＋E2E 全绿。
 - **0.1.3**：manifest 损坏不再被空注册表静默覆盖——损坏文件保留为 `manifest.corrupt-<时间戳>` 供追查，`load_error` 向上层报告；manifest 改为原子写（临时文件＋替换），崩溃中断写不再产生损坏；重建时因源文件缺失被丢弃的文档记入 `last_rebuild_dropped` 留痕。修复「声明与实现脱节」：注册表级静默清空与「重索引不静默覆盖」声明的冲突。

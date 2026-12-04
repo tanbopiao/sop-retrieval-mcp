@@ -26,6 +26,7 @@ python3 -m unittest discover -s tests -t .    # 仓库根目录下运行
 | 2026-12-03 | 0.1.10 畸形持久化状态裸崩（0.1.7 同族未修面）：0.1.7 只验 manifest 顶层形状（非 dict），条目形状未验——顶层合法 dict 但条目为字符串/缺 path 键时，_rebuild 在 meta["path"] 上 TypeError/KeyError，Store 构造崩、服务器启动即崩反复重启（fail-crash 而非 fail-closed 降级）；同族试用闸：license.json 合法 JSON 但缺 expires_at/日期畸形/顶层非 dict 时 check_trial KeyError/ValueError 裸崩，ingest 工具整个不可用——改条目级形状闸逐条剔除畸形条目并 load_error 留痕（合法条目不受牵连），畸形许可保留作据（.corrupt）后按缺失重新签发（新增 2 例） | 32 例＋E2E 全绿 |
 | 2026-12-04 | 0.1.11 幽灵登记驱动诊断报告（0.1.9 同族未修面）：0.1.9 修了 MCP 口 store.conflicts() 索引群体口径，诊断工具口 check_version_conflicts(store.docs) 仍把全量登记传给 find_conflicts——幽灵登记（changed_on_disk/unreadable）毒版本标签场外制造 multiple_versions 假冲突并建议 remove outdated files，且报告不含任何幽灵状态——改用 store.conflicts() 索引群体口径＋报告补 documents_not_indexed（changed_on_disk/unreadable/unreachable 可见，Markdown 补「Registered but not searchable」小节）（新增 2 例） | 34 例＋E2E 全绿 |
 | 2026-12-04 | 0.1.12 上下文扩展把段内序号当全文位置：build_chunks 的 part 按节重编号（每节从 1 重新计数），BM25Index.search 上下文扩展却用全文档范围 \|part差\|==1 当「紧邻」判据——命中 A 节的上下文混进 B 节无关内容；同节无相邻块时兜底按全文档 part 排序抓前两块（重编号后即任意他节开头）——改紧邻判据限同节、兜底限同节最近块、同节无其他块诚实空上下文（新增 3 例） | 37 例＋E2E 全绿 |
+| 2026-12-04 | 0.1.13 同族同版本异内容冲突漏报：find_conflicts 旧判据 len(versions) > 1 只认「多版本」，同族两份文档版本标签相同（改版没 bump 版本号）时零告警——两套不同程序穿同一版本外衣恰是操作员拿错程序的高危场景，而字节 sha 分不清「同程序双格式」（字节必不同）与「同版本异内容」——摄取补封内容级指纹 text_sha（空白归一化文本哈希）、冲突检测按内容指纹判同版本异内容（same_version_different_content 新类型）、旧版 manifest 缺指纹在重建时兜旧版补齐（读取失败保持静默不猜）、附带修复冲突报告版本列表按字符串排序 "10.0" 排 "9.0" 前的口径失真（新增 5 例） | 42 例＋E2E＋压测＋只读降级全绿 |
 
 ## 回归铁律
 

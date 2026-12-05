@@ -880,6 +880,28 @@ class 判删历史持久留痕回归(unittest.TestCase):
         self.assertEqual(self.st.dropped_history, [])
         self.assertEqual(self.st.registry_notice()["dropped_history"]["total"], 0)
 
+    def test_判删历史读出口快照出户不被回传私改毒化(self):
+        # v0.1.22：读出口浅引用泄漏封堵（agent-eval-engine 0.4.3 /
+        # constraint-runtime 0.8.3 同族）——list() 只拷列表壳，条目 dict
+        # 与内部 append-only 台账共享引用，调用方原地私改回传条目即毒化
+        # 内存台账，下一次 _record_dropped 全量 flush 把改写冲上盘。
+        os.remove(self.docA)
+        self.st._rebuild()
+        recent = self.st.registry_notice()["dropped_history"]["recent"]
+        # 回传条目与内部账本脱钩（快照出户）
+        self.assertIsNot(recent[0], self.st.dropped_history[0])
+        # 无辜改写：调用方拿到回传后原地整理字段
+        recent[0]["doc_id"] = "TAMPERED-BY-CALLER"
+        # 内存台账不被毒化
+        self.assertEqual(self.st.dropped_history[0]["doc_id"], "A-规程.txt")
+        # 后续判删 flush 上盘的历史同样不被毒化
+        os.remove(self.docB)
+        self.st._rebuild()
+        with open(self.st.dropped_ledger_path, encoding="utf-8") as f:
+            on_disk = json.load(f)
+        self.assertEqual([e["doc_id"] for e in on_disk],
+                         ["A-规程.txt", "B-规程.txt"])
+
 
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):

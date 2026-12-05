@@ -1,4 +1,5 @@
 """Document registry and index store."""
+import copy
 import hashlib
 import json
 import os
@@ -487,9 +488,17 @@ class Store:
                 "dropped_last_rebuild": list(self.last_rebuild_dropped),
                 # v0.1.18: 判删历史持久留痕——跨 rebuild、跨重启可追溯
                 # （recent 截最近 20 条防回传膨胀，total 给全量口径）。
+                # 0.1.22: 读出口浅引用泄漏封堵（agent-eval-engine 0.4.3 /
+                # constraint-runtime 0.8.3 同族）——list() 只拷列表壳，
+                # 条目 dict 与内部 append-only 台账共享引用，调用方拿到
+                # 回传后原地私改条目即毒化内存台账，下一次 _record_dropped
+                # 全量 flush 把改写冲上盘 dropped_ledger.json，持久判删
+                # 历史被无辜改写永久污染、与真实篡改不可分辨。现条目
+                # deepcopy 快照出户，回传与内部账本脱钩。
                 "dropped_history": {
                     "total": len(self.dropped_history),
-                    "recent": list(self.dropped_history[-20:]),
+                    "recent": [copy.deepcopy(e)
+                               for e in self.dropped_history[-20:]],
                 }}
 
     def list_documents(self):

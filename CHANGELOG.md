@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.22] - 2026-12-05
+
+### Fixed
+- 读出口浅引用泄漏封堵（agent-eval-engine 0.4.3 / constraint-runtime 0.8.3 同族）：`registry_notice()` 的 `dropped_history.recent` 此前用 `list()` 浅拷贝——列表壳是新的，但条目 dict 与内部 append-only 判删台账共享引用，调用方拿到回传后原地私改条目即毒化内存台账，下一次 `_record_dropped` 全量 flush 把改写冲上盘 `dropped_ledger.json`，持久判删历史被无辜改写永久污染、与真实篡改不可分辨。现条目 `copy.deepcopy` 快照出户，回传与内部账本脱钩。复现 2/2→0/2；新增回归 1 例（75/75 全绿）。
+
 ## [0.1.21] - 2026-12-05
 
 ### Fixed

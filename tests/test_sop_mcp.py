@@ -1149,3 +1149,56 @@ class 台账留证口回归(unittest.TestCase):
         notice = st.registry_notice()
         self.assertIsNone(notice["ledger_notice"])
         self.assertIsNone(notice["load_error"])
+
+
+class Rebuild判删持久化失败回滚回归(unittest.TestCase):
+    """v0.1.21: rebuild 判删路径静默复活封堵——0.1.15 给 remove 口补了
+    「保存失败回滚内存登记」，rebuild 判删路径同族漏修：文件确认消失后
+    内存判删生效、manifest 保存失败即静默分叉（磁盘旧账仍含该登记），
+    零回滚零现形，重启 _load 从旧 manifest 重载——被判删的登记复活，
+    与判删台账自相矛盾。现回滚内存与磁盘旧账一致、判删不入台账、
+    persist_error 经 registry_notice 现形。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sopretr_1521_")
+        self.data = os.path.join(self.tmp, "data")
+        self.docs = os.path.join(self.tmp, "docs")
+        os.makedirs(self.docs)
+        with open(os.path.join(self.docs, "SOP_v2.1.txt"), "w") as f:
+            f.write("version: 2.1\nstep one\nstep two\n")
+        self.store = store_mod.Store(self.data)
+        res = self.store.ingest_folder(self.docs)
+        self.assertEqual(res["added"], ["SOP_v2.1.txt"])
+
+    def test_判删保存失败回滚内存与磁盘一致并现形(self):
+        os.unlink(os.path.join(self.docs, "SOP_v2.1.txt"))
+        # 占位 manifest 的原子写 tmp 路径：open(tmp,"w") 即 OSError
+        os.mkdir(self.store.manifest_path + ".tmp")
+        self.store._rebuild()
+        # 内存登记回滚，与磁盘旧账一致（不静默分叉）
+        self.assertIn("SOP_v2.1.txt", self.store.docs)
+        with open(self.store.manifest_path, encoding="utf-8") as f:
+            disk = json.load(f)
+        self.assertIn("SOP_v2.1.txt", disk)
+        # 判删未持久化不得入台账（不写无中生有的判删记录）
+        self.assertEqual(self.store.dropped_history, [])
+        # 分叉风险与回滚事实经出口现形
+        notice = self.store.registry_notice()
+        self.assertIsNotNone(notice["persist_error"])
+        self.assertIn("SOP_v2.1.txt", notice["persist_error"])
+        # 重启无复活分叉：登记仍在（与磁盘一致），persist_error 随首查现形
+        st2 = store_mod.Store(self.data)
+        self.assertIn("SOP_v2.1.txt", st2.docs)
+        self.assertIsNotNone(st2.registry_notice()["persist_error"])
+
+    def test_判删正常持久化路径不变(self):
+        os.unlink(os.path.join(self.docs, "SOP_v2.1.txt"))
+        self.store._rebuild()
+        self.assertNotIn("SOP_v2.1.txt", self.store.docs)
+        self.assertEqual(self.store.dropped_history[-1]["doc_id"],
+                         "SOP_v2.1.txt")
+        self.assertTrue(os.path.exists(self.store.dropped_ledger_path))
+        self.assertIsNone(self.store.registry_notice()["persist_error"])
+        # 重启不复活：manifest 已更新
+        st2 = store_mod.Store(self.data)
+        self.assertNotIn("SOP_v2.1.txt", st2.docs)

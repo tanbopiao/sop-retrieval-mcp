@@ -74,6 +74,8 @@ class Store:
         # 0.1.20: 台账自身的装载异常留痕（形状畸形/不可解析），经
         # registry_notice.ledger_notice 现形。
         self.ledger_error = None
+        # v0.1.21: 判删/台账持久化失败现形（rebuild 判删静默复活族封堵）
+        self.persist_error = None
         self.dropped_history = self._load_dropped_ledger()
         self.docs = {}       # doc_id -> meta
         self.load_error = None   # set when the stored manifest was unreadable
@@ -125,21 +127,23 @@ class Store:
 
     def _record_dropped(self, doc_ids):
         """判删追加进持久台账（带时戳，append 不覆盖）。
-        台账写失败（目录转只读）降级为仅内存留痕，不阻塞判删主流程。"""
+        台账写失败（目录转只读）降级为仅内存留痕，不阻塞判删主流程。
+        v0.1.21: 返回持久化结果——写失败由调用方现形，不再静默。"""
         if not doc_ids:
-            return
+            return True
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
         for doc_id in doc_ids:
             self.dropped_history.append({"dropped_at": stamp, "doc_id": doc_id})
         if not self.writable:
-            return
+            return False
         tmp_path = self.dropped_ledger_path + ".tmp"
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(self.dropped_history, f, indent=2, ensure_ascii=False)
             os.replace(tmp_path, self.dropped_ledger_path)
+            return True
         except OSError:
-            pass
+            return False
 
     def _load(self):
         if os.path.exists(self.manifest_path):
@@ -191,7 +195,7 @@ class Store:
 
     def _save(self):
         if not self.writable:
-            return
+            return False
         tmp_path = self.manifest_path + ".tmp"
         try:
             # Atomic write: a crash mid-write must never truncate the
@@ -200,13 +204,16 @@ class Store:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(self.docs, f, indent=2, ensure_ascii=False)
             os.replace(tmp_path, self.manifest_path)
+            return True
         except OSError:
             # FS turned unwritable mid-run: keep serving from memory.
             self.writable = False
+            return False
 
     def _rebuild(self):
         index = BM25Index()
         dropped = []
+        dropped_metas = {}
         changed = []
         unreadable = []
         unreachable = []
@@ -233,6 +240,7 @@ class Store:
                 # file genuinely gone: drop from registry, but record it
                 # so the operator can see what silently disappeared
                 dropped.append(doc_id)
+                dropped_metas[doc_id] = meta
                 self.docs.pop(doc_id, None)
                 continue
             chunks, err = chunking.build_chunks(path, doc_id)
@@ -287,14 +295,33 @@ class Store:
             index.add_chunks(chunks)
             meta["chunks"] = len(chunks)
         self.index = index
+        self.persist_error = None
         self.last_rebuild_dropped = dropped
-        # v0.1.18: 判删入持久台账——last_rebuild_dropped 只反映最近一次
-        # rebuild，历史判删须跨 rebuild、跨重启可追溯。
-        self._record_dropped(dropped)
         self.last_rebuild_changed = changed
         self.last_rebuild_unreadable = unreadable
         self.last_rebuild_unreachable = unreachable
-        self._save()
+        saved = self._save()
+        if dropped:
+            if saved:
+                if not self._record_dropped(dropped):
+                    self.persist_error = (
+                        "dropped-document ledger could not be persisted; "
+                        "history kept in memory only this run.")
+            else:
+                # v0.1.21: 判删未持久化不得静默——0.1.15 给 remove 口补了
+                # 「保存失败回滚内存登记」，但 rebuild 判删路径同族漏修：
+                # 文件确认消失后内存判删生效、manifest 保存失败即静默分叉
+                # （磁盘旧账仍含该登记），零回滚零现形，重启 _load 从旧
+                # manifest 重载——被判删的登记复活，与判删台账自相矛盾。
+                # 现回滚内存登记与磁盘旧账一致，判删不入台账（不写无中生
+                # 有的判删记录），persist_error 经 registry_notice 现形。
+                self.docs.update(dropped_metas)
+                self.persist_error = (
+                    "%d document(s) confirmed deleted on disk but the "
+                    "manifest could not be updated (read-only "
+                    "filesystem?); registration kept to match the "
+                    "on-disk manifest, not searchable: %s"
+                    % (len(dropped), ", ".join(sorted(dropped))))
 
     # ---------- operations ----------
     def ingest_folder(self, folder):
@@ -454,6 +481,9 @@ class Store:
                 # 0.1.20: 台账装载异常（形状畸形/不可解析）留痕现形——
                 # 留痕写了没人读等于没留痕（0.1.16 同族）。
                 "ledger_notice": self.ledger_error,
+                # v0.1.21: 判删/台账持久化失败现形——判删未持久化已回滚
+                # 内存与磁盘旧账一致，操作者须能感知分叉风险与回滚事实。
+                "persist_error": self.persist_error,
                 "dropped_last_rebuild": list(self.last_rebuild_dropped),
                 # v0.1.18: 判删历史持久留痕——跨 rebuild、跨重启可追溯
                 # （recent 截最近 20 条防回传膨胀，total 给全量口径）。

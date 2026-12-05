@@ -154,6 +154,33 @@ class 分块与检索回归(unittest.TestCase):
         hits = idx.search("seal number", top_k=3)
         self.assertTrue(hits and "seal" in hits[0]["text"].lower())
 
+    def test_中文分词非空(self):
+        # 0.1.23 回归：旧正则 [a-z0-9]+ 纯 ASCII，中文文本零 token、
+        # chunk 不入倒排索引、中文查询零结果，与「无匹配」不可分辨。
+        toks = chunking.tokenize("仓库收货流程：核对封条编号")
+        self.assertTrue(toks, "CJK text must produce tokens")
+        self.assertIn("仓", toks)
+
+    def test_中文文档中文查询命中(self):
+        # 0.1.23 回归：中文 SOP 摄取成功后，中文查询必须命中，
+        # 零结果与「无匹配」必须可分辨。
+        cjk = ("PURPOSE:\n本规程用于仓库收货区的人员管理。\n\n"
+               "SAFETY:\n操作叉车前必须佩戴安全帽，检查封条编号并登记。\n")
+        idx = retrieval.BM25Index()
+        chunks = chunking.build_chunks(
+            _write_sop(tempfile.mkdtemp(), "SOP-WH-002_收货.txt", cjk),
+            "SOP-WH-002_收货.txt")[0]
+        self.assertTrue(chunks)
+        idx.add_chunks(chunks)
+        hits = idx.search("封条编号", top_k=3)
+        self.assertTrue(hits, "CJK query must hit CJK corpus")
+        self.assertIn("封条", hits[0]["text"])
+
+    def test_英文对照检索不受CJK改动影响(self):
+        # 0.1.23 回归：CJK 单字切分并入同一正则后，拉丁词干 token 仍原样。
+        toks = chunking.tokenize("Verify the SEAL-123 number")
+        self.assertEqual(toks, ["verify", "the", "seal", "123", "number"])
+
     def test_高版本加权靠前(self):
         idx = retrieval.BM25Index()
         for ver, text in (("1.0", SAMPLE), ("2.0", SAMPLE.replace("2.3", "2.0"))):

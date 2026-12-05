@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.23] - 2026-12-05
+
+### Fixed
+- CJK 检索收口：`chunking.tokenize` 的分词正则 `[a-z0-9]+` 纯 ASCII——中文文档 chunk 零 token（不入倒排索引）、中文查询零 token（search 直接返回空列表），中文 SOP 语料摄取成功、登记正常却整体静默不可检索，零结果与「无匹配」不可分辨。现正则补 CJK 统一表意文字（含扩展A）单字切分 `[a-z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff]`：无分词器依赖的纯正则方案下，单字粒度是 BM25 匹配中文的可用口径，与拉丁词干 token 同池计分。复现 4/4→0/4；新增回归 3 例（78/78 全绿）。
+
 ## [0.1.22] - 2026-12-05
 
 ### Fixed

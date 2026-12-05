@@ -115,7 +115,13 @@ def text_fingerprint(text):
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12]
 
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+# v0.1.23: CJK 检索收口——旧正则 [a-z0-9]+ 纯 ASCII，中文文本零分词
+# （chunk 不入倒排索引）、中文查询零 token（search 直接返回空），中文
+# SOP 语料摄取成功、登记正常却整体静默不可检索，零结果与「无匹配」
+# 不可分辨。现补 CJK 统一表意文字（含扩展A）单字切分：无分词器依赖
+# 的纯正则方案下，单字粒度是 BM25 匹配中文的可用口径，与拉丁词干
+# token 同池计分。
+_TOKEN_RE = re.compile(r"[a-z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff]")
 
 
 def tokenize(text):

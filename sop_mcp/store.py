@@ -43,6 +43,20 @@ def _valid_entry(meta):
             and isinstance(meta.get("version"), str))
 
 
+def _stamped_evidence_name(path):
+    """0.1.20: 留证名同秒去重（trial.py 0.1.17 同款，store.py 两处留证口
+    漏同步）。固定 .corrupt-<时戳> 在同秒内第二次留证时被 os.replace
+    静默覆盖旧留证——崩溃循环重启、测试连续构造等场景下第一份损坏
+    留证零痕迹消失。取第一个空闲 -N 后缀，同秒多份留证并存。"""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    base = path + ".corrupt-" + stamp
+    candidate, n = base, 2
+    while os.path.exists(candidate):
+        candidate = "%s-%d" % (base, n)
+        n += 1
+    return candidate
+
+
 class Store:
     def __init__(self, data_dir):
         self.data_dir = data_dir
@@ -57,6 +71,9 @@ class Store:
         # 同族，sop trial 0.1.17 同族封堵）。判删历史改 append-only 持久
         # 台账，带时戳追加不覆盖，registry_notice 携带。
         self.dropped_ledger_path = os.path.join(data_dir, "dropped_ledger.json")
+        # 0.1.20: 台账自身的装载异常留痕（形状畸形/不可解析），经
+        # registry_notice.ledger_notice 现形。
+        self.ledger_error = None
         self.dropped_history = self._load_dropped_ledger()
         self.docs = {}       # doc_id -> meta
         self.load_error = None   # set when the stored manifest was unreadable
@@ -79,18 +96,32 @@ class Store:
         """装载判删历史台账（append-only；损坏时隔离留证不阻塞启动）。"""
         if not os.path.exists(self.dropped_ledger_path):
             return []
+        loaded = None
         try:
             with open(self.dropped_ledger_path, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-            return loaded if isinstance(loaded, list) else []
         except (OSError, ValueError):
-            stamp = time.strftime("%Y%m%d-%H%M%S")
+            loaded = None
+        if not isinstance(loaded, list):
+            # 0.1.20: 形状闸补齐（manifest 0.1.3/0.1.7、trial 0.1.10 同族
+            # 漏修面——0.1.18 新建台账时只给了不可解析的损坏隔离，合法
+            # JSON 但形状畸形（dict/标量）静默当空台账返回，文件原地
+            # 不动，下一次判删追加即整文件覆盖——0.1.18 专门建的判删
+            # 历史证据被静默销毁，零留证零回传）。现与 manifest 口同
+            # 口径：留证带时戳＋同秒去重，ledger_error 经出口现形。
+            candidate = _stamped_evidence_name(self.dropped_ledger_path)
             try:
-                os.replace(self.dropped_ledger_path,
-                           self.dropped_ledger_path + ".corrupt-" + stamp)
+                os.replace(self.dropped_ledger_path, candidate)
+                self.ledger_error = (
+                    "dropped_ledger.json was malformed; preserved as %s; "
+                    "history restarted empty."
+                    % os.path.basename(candidate))
             except OSError:
-                pass
+                self.ledger_error = (
+                    "dropped_ledger.json is malformed and could not be "
+                    "preserved; history restarted empty.")
             return []
+        return loaded
 
     def _record_dropped(self, doc_ids):
         """判删追加进持久台账（带时戳，append 不覆盖）。
@@ -140,8 +171,9 @@ class Store:
                 # Corrupt manifest: keep the damaged file as evidence instead
                 # of silently overwriting it with an empty registry, and
                 # surface the failure so the operator can recover.
-                stamp = time.strftime("%Y%m%d-%H%M%S")
-                backup = self.manifest_path + ".corrupt-" + stamp
+                # 0.1.20: 留证名同秒去重（trial 0.1.17 同款）——固定时戳名
+                # 在同秒第二次留证时被 os.replace 静默覆盖旧留证。
+                backup = _stamped_evidence_name(self.manifest_path)
                 try:
                     os.replace(self.manifest_path, backup)
                     self.load_error = (
@@ -419,6 +451,9 @@ class Store:
         # 痕同族——留痕写了没人读等于没留痕）。现统一出口：操作面各工具
         # 回传携带 registry_notice，损坏留痕与判删清单现形。
         return {"load_error": self.load_error,
+                # 0.1.20: 台账装载异常（形状畸形/不可解析）留痕现形——
+                # 留痕写了没人读等于没留痕（0.1.16 同族）。
+                "ledger_notice": self.ledger_error,
                 "dropped_last_rebuild": list(self.last_rebuild_dropped),
                 # v0.1.18: 判删历史持久留痕——跨 rebuild、跨重启可追溯
                 # （recent 截最近 20 条防回传膨胀，total 给全量口径）。

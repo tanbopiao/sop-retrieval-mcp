@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -1061,3 +1062,90 @@ class 半截JSON损坏留证回归(unittest.TestCase):
             self.assertEqual(leftovers, [], "原子写不得残留 tmp 文件")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class 台账留证口回归(unittest.TestCase):
+    """0.1.20：store.py 两个留证口漏同步 trial.py 已封堵的同族防线——
+    ①台账形状闸漏配：dropped_ledger.json 合法 JSON 但非 list 时静默当空
+    台账返回，文件原地不动，下一次判删追加即整文件覆盖，0.1.18 专门建
+    的判删历史证据被静默销毁零留痕；②留证同秒撞名：manifest 损坏留证
+    固定时戳名无去重，同秒第二次留证 os.replace 静默覆盖旧留证。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_台账形状畸形留证不静默销毁(self):
+        data = os.path.join(self.tmp, "data")
+        sops = os.path.join(self.tmp, "sops")
+        os.makedirs(data)
+        os.makedirs(sops)
+        ledger = os.path.join(data, "dropped_ledger.json")
+        legacy = '{"archived": "历史判删证据"}'
+        with open(ledger, "w", encoding="utf-8") as f:
+            f.write(legacy)
+        st = store_mod.Store(data)
+        # 留证不销毁：原件转存 .corrupt-<时戳>，ledger_error 现形
+        self.assertEqual(st.dropped_history, [])
+        self.assertTrue(any(n.startswith("dropped_ledger.json.corrupt-")
+                            for n in os.listdir(data)))
+        self.assertIn("malformed", st.registry_notice()["ledger_notice"])
+        # 后续判删追加不再覆盖旧证据
+        doc = _write_sop(sops, "A-规程.txt", SAMPLE)
+        st.ingest_folder(sops)
+        os.remove(doc)
+        st._rebuild()
+        with open(os.path.join(data, "dropped_ledger.json")) as f:
+            self.assertNotIn(legacy, f.read())
+        preserved = [n for n in os.listdir(data)
+                     if n.startswith("dropped_ledger.json.corrupt-")]
+        self.assertEqual(len(preserved), 1)
+        with open(os.path.join(data, preserved[0]), encoding="utf-8") as f:
+            self.assertEqual(f.read(), legacy)
+
+    def test_台账不可解析同秒两份留证(self):
+        data = os.path.join(self.tmp, "data")
+        os.makedirs(data)
+        ledger = os.path.join(data, "dropped_ledger.json")
+        # 预置同秒将生成的留证名，模拟同秒已有留证件
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        decoy = os.path.join(data, "dropped_ledger.json.corrupt-" + stamp)
+        with open(decoy, "w", encoding="utf-8") as f:
+            f.write("DECOY-1")
+        with open(ledger, "w", encoding="utf-8") as f:
+            f.write('{"half": ')
+        store_mod.Store(data)
+        self.assertFalse(os.path.exists(ledger))
+        evs = sorted(n for n in os.listdir(data)
+                     if n.startswith("dropped_ledger.json.corrupt-"))
+        self.assertEqual(len(evs), 2, "同秒两次留证不得共用或覆盖")
+        with open(decoy, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "DECOY-1")
+
+    def test_manifest留证同秒不覆盖旧留证(self):
+        data = os.path.join(self.tmp, "data")
+        os.makedirs(data)
+        manifest = os.path.join(data, "manifest.json")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        decoy = os.path.join(data, "manifest.json.corrupt-" + stamp)
+        with open(decoy, "w", encoding="utf-8") as f:
+            f.write("DECOY-1")
+        with open(manifest, "w", encoding="utf-8") as f:
+            f.write('{"half": ')
+        st = store_mod.Store(data)
+        self.assertIn("unreadable", st.load_error)
+        evs = sorted(n for n in os.listdir(data)
+                     if n.startswith("manifest.json.corrupt-"))
+        self.assertEqual(len(evs), 2, "同秒两次留证不得共用或覆盖")
+        with open(decoy, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "DECOY-1")
+
+    def test_干净路径零噪音(self):
+        data = os.path.join(self.tmp, "data")
+        os.makedirs(data)
+        st = store_mod.Store(data)
+        notice = st.registry_notice()
+        self.assertIsNone(notice["ledger_notice"])
+        self.assertIsNone(notice["load_error"])

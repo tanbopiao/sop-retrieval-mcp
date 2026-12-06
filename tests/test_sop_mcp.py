@@ -322,6 +322,29 @@ class 登记库闭环回归(unittest.TestCase):
         r2 = st.ingest_folder(self.sops)
         self.assertEqual(r2["skipped_unchanged"], sorted(os.listdir(self.sops)))
 
+    def test_摄取口冲突打印同版本不同内容不崩(self):
+        """0.1.24：ingest_cli 冲突打印面同族漏修——0.1.13 引入
+        same_version_different_content 冲突类型（单数 version 键）后，
+        ingest_cli 的冲突打印仍一律取 c["versions"]，改写忘升版场景
+        （同族两文件、正文同标 2.1、内容不同）下摄取成功、打印冲突即
+        KeyError 裸崩 exit 1——冲突恰恰在最该现形的摄取口把现形过程
+        炸掉。现按类型分路渲染，摄取全程 exit 0 且冲突正常现形。"""
+        import subprocess
+        _write_sop(self.sops, "SOP-WH-009_Audit_v2.1.txt",
+                   SAMPLE.replace("RECEIVING", "AUDIT").replace("2.3", "2.1"))
+        _write_sop(self.sops, "SOP-WH-009_Audit_v2.2.txt",
+                   SAMPLE.replace("RECEIVING", "AUDIT").replace("2.3", "2.1")
+                         .replace("Verify the delivery vehicle seal number",
+                                  "Check the pallet quality"))
+        proc = subprocess.run(
+            [sys.executable, os.path.join(_REPO, "tools", "ingest_cli.py"),
+             self.sops, "--data-dir", self.data],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("same version 2.1 with different content", proc.stdout)
+        self.assertIn("SOP-WH-009_Audit_v2.1.txt", proc.stdout)
+        self.assertIn("SOP-WH-009_Audit_v2.2.txt", proc.stdout)
+
     def test_防篡改指纹现形(self):
         """文件被改后 sha256 指纹变化，重摄取不再跳过而是重索引——篡改现形。"""
         st = store_mod.Store(self.data)

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.24] - 2026-12-06
+
+### Fixed
+- 摄取口冲突打印裸崩收口（0.1.13 同族漏修）：`tools/ingest_cli.py` 的冲突打印在 0.1.13 引入 `same_version_different_content` 冲突类型（单数 `version` 键）后仍一律取 `c["versions"]`——改写忘升版场景（同族两文件、正文同标同一版本、内容不同）下摄取成功、打印冲突即 `KeyError: 'versions'` 裸崩 exit 1，冲突恰恰在最该现形的摄取口把现形过程炸掉（MCP 口 `check_versions` 原样回传不受影响）。现按冲突类型分路渲染，未知类型回退 `get` 取值不再崩。复现 1/1→0/1；新增回归 1 例（73/73 全绿，子进程实跑 CLI 锁退出码）。
+
 ## [0.1.23] - 2026-12-05
 
 ### Fixed

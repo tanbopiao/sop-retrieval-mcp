@@ -35,9 +35,19 @@ def main():
     if conflicts:
         print("\nVersion conflicts detected:")
         for c in conflicts:
-            print(" - %s: versions %s (%s)" % (
-                c["family"], ", ".join(c["versions"]),
-                ", ".join(c["documents"])))
+            # v0.1.24: 冲突打印面同族漏修——0.1.13 引入
+            # same_version_different_content 冲突类型（单数 version 键）后，
+            # 本打印仍一律取 c["versions"]，改写忘升版场景下摄取成功、
+            # 打印冲突即 KeyError 裸崩（exit 1）。现按类型分路渲染，
+            # 未知类型回退 get 取值不再崩。
+            if c.get("type") == "same_version_different_content":
+                print(" - %s: same version %s with different content (%s)" % (
+                    c["family"], c.get("version", "?"),
+                    ", ".join(c.get("documents", []))))
+            else:
+                print(" - %s: versions %s (%s)" % (
+                    c["family"], ", ".join(c.get("versions", ["?"])),
+                    ", ".join(c.get("documents", []))))
     print("\nDone. Start the MCP server with: python run_server.py")
 
 

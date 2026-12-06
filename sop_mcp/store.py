@@ -126,15 +126,22 @@ class Store:
             return []
         return loaded
 
-    def _record_dropped(self, doc_ids):
+    def _record_dropped(self, doc_ids, reason=None):
         """判删追加进持久台账（带时戳，append 不覆盖）。
         台账写失败（目录转只读）降级为仅内存留痕，不阻塞判删主流程。
-        v0.1.21: 返回持久化结果——写失败由调用方现形，不再静默。"""
+        v0.1.21: 返回持久化结果——写失败由调用方现形，不再静默。
+        v0.1.25: 条目可选携带 reason——同一本台账现在混记两类登记损失
+        （磁盘确认消失的判删 / manifest 畸形条目剔除），无 reason 字段
+        时操作者无法分辨损失性质，恢复动作也完全不同（找回归档 vs
+        重新摄取）。"""
         if not doc_ids:
             return True
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
         for doc_id in doc_ids:
-            self.dropped_history.append({"dropped_at": stamp, "doc_id": doc_id})
+            entry = {"dropped_at": stamp, "doc_id": doc_id}
+            if reason:
+                entry["reason"] = reason
+            self.dropped_history.append(entry)
         if not self.writable:
             return False
         tmp_path = self.dropped_ledger_path + ".tmp"
@@ -147,6 +154,7 @@ class Store:
             return False
 
     def _load(self):
+        malformed_keys = []  # v0.1.25: identities of wrong-shape entries
         if os.path.exists(self.manifest_path):
             try:
                 with open(self.manifest_path, "r", encoding="utf-8") as f:
@@ -161,16 +169,29 @@ class Store:
                 # 0.1.10: drop wrong-shape entries instead of crashing
                 # in _rebuild; surface the count so the operator knows
                 # the registry was partially unrecoverable.
+                # v0.1.25: 畸形条目剔除是登记损失（破坏性操作），但此前的
+                # 留痕只有一条数量——键名身份既无证据文件（对比：整个
+                # manifest 不可解析时有 .corrupt- 留证），也无台账记录
+                # （对比：磁盘确认消失的判删有 dropped_ledger），而
+                # load_error 只存内存，下次 _save 覆写 manifest 后身份
+                # 永久销毁、一次重启连数量都归零（0.1.16/0.1.18 同族：
+                # 留痕写了没人读/留痕易失等于没留痕）。现身份进
+                # load_error（截前 10 个防回传膨胀）并记入判删台账
+                # （reason=malformed_manifest_entry），跨重启可追溯。
                 malformed = [k for k, v in loaded.items()
                              if not _valid_entry(v)]
+                malformed_keys = list(malformed)
                 for k in malformed:
                     loaded.pop(k, None)
                 if malformed:
+                    shown = ", ".join(repr(k) for k in malformed[:10])
+                    if len(malformed) > 10:
+                        shown += " … and %d more" % (len(malformed) - 10)
                     self.load_error = (
                         "manifest.json contained %d malformed entr%s; "
-                        "skipped (re-ingest to restore)."
+                        "skipped (re-ingest to restore): %s."
                         % (len(malformed), "y" if len(malformed) == 1
-                           else "ies"))
+                           else "ies", shown))
                 self.docs = loaded
             except Exception:
                 # Corrupt manifest: keep the damaged file as evidence instead
@@ -193,6 +214,20 @@ class Store:
                     )
                 self.docs = {}
         self._rebuild()
+        # v0.1.25: 畸形条目身份入持久台账（在 _rebuild 之后记账——
+        # _rebuild 会重置 persist_error，记账失败须叠加在其后才能经
+        # registry_notice 现形）。写失败降级为仅内存留痕：后续任一次
+        # 成功的 _record_dropped 全量 flush 会把内存历史补上盘。
+        if malformed_keys:
+            if not self._record_dropped(
+                    malformed_keys, reason="malformed_manifest_entry"):
+                msg = ("malformed-entry identities could not be persisted "
+                       "to the dropped ledger; kept in memory only this "
+                       "run: %s." % ", ".join(repr(k) for k in
+                                              malformed_keys[:10]))
+                self.persist_error = (
+                    "%s; %s" % (self.persist_error, msg)
+                    if self.persist_error else msg)
 
     def _save(self):
         if not self.writable:
@@ -304,7 +339,8 @@ class Store:
         saved = self._save()
         if dropped:
             if saved:
-                if not self._record_dropped(dropped):
+                if not self._record_dropped(
+                        dropped, reason="confirmed_deleted"):
                     self.persist_error = (
                         "dropped-document ledger could not be persisted; "
                         "history kept in memory only this run.")

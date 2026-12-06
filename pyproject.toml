@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sop-retrieval-mcp"
-version = "0.1.24"
+version = "0.1.25"
 description = "Self-serve SOP retrieval MCP server: ingest local PDF/DOCX/text/Markdown SOPs, answer with document name, version and section citations. Runs fully locally over stdio."
 readme = "README.md"
 requires-python = ">=3.10"

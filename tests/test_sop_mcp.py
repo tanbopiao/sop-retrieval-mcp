@@ -953,6 +953,101 @@ class 判删历史持久留痕回归(unittest.TestCase):
                          ["A-规程.txt", "B-规程.txt"])
 
 
+class 畸形条目身份留痕回归(unittest.TestCase):
+    """v0.1.25：畸形条目剔除是登记损失（破坏性操作），但 0.1.10 的留痕
+    只有一条数量——键名身份无证据文件（对比：整个 manifest 不可解析时
+    有 .corrupt- 留证）、无台账记录（对比：磁盘确认消失的判删有
+    dropped_ledger），load_error 只存内存，下次 _save 覆写 manifest 后
+    身份永久销毁、一次重启连数量都归零。现身份进 load_error 并入持久
+    台账（reason=malformed_manifest_entry），跨重启可追溯、损失性质
+    与判删可分辨。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.data = os.path.join(self.tmp, "data")
+        self.sops = os.path.join(self.tmp, "sops")
+        os.makedirs(self.sops, exist_ok=True)
+        _write_sop(self.sops, "A-规程.txt", SAMPLE)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _poisoned_manifest(self, extra=None):
+        st = store_mod.Store(self.data)
+        st.ingest_folder(self.sops)
+        payload = {
+            "good.txt": st.docs["A-规程.txt"],
+            "bad_str": "corrupted-entry",
+            "bad_shape": {"sha": "abc", "family": "x", "version": "1.0"},
+        }
+        if extra:
+            payload.update(extra)
+        with open(os.path.join(self.data, "manifest.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(payload, f)
+
+    def test_畸形条目身份进load_error(self):
+        self._poisoned_manifest()
+        st2 = store_mod.Store(self.data)
+        self.assertIn("'bad_str'", st2.load_error)
+        self.assertIn("'bad_shape'", st2.load_error)
+
+    def test_畸形条目身份入持久台账带reason(self):
+        self._poisoned_manifest()
+        st2 = store_mod.Store(self.data)
+        entries = [e for e in st2.dropped_history
+                   if e.get("reason") == "malformed_manifest_entry"]
+        self.assertEqual([e["doc_id"] for e in entries],
+                         ["bad_str", "bad_shape"])
+        self.assertTrue(entries[0]["dropped_at"])
+        with open(st2.dropped_ledger_path, encoding="utf-8") as f:
+            on_disk = json.load(f)
+        self.assertEqual(
+            [e["doc_id"] for e in on_disk
+             if e.get("reason") == "malformed_manifest_entry"],
+            ["bad_str", "bad_shape"])
+
+    def test_畸形条目台账记录跨重启可读(self):
+        self._poisoned_manifest()
+        store_mod.Store(self.data)
+        st3 = store_mod.Store(self.data)  # manifest 已被 _save 洗净
+        self.assertEqual(st3.load_error, None)
+        entries = [e for e in st3.dropped_history
+                   if e.get("reason") == "malformed_manifest_entry"]
+        self.assertEqual([e["doc_id"] for e in entries],
+                         ["bad_str", "bad_shape"])
+
+    def test_判删与畸形条目损失性质可分辨(self):
+        self._poisoned_manifest()
+        st2 = store_mod.Store(self.data)
+        os.remove(self.sops + "/A-规程.txt")
+        st2._rebuild()
+        reasons = {e["doc_id"]: e.get("reason")
+                   for e in st2.dropped_history}
+        self.assertEqual(reasons["bad_str"], "malformed_manifest_entry")
+        self.assertEqual(reasons["good.txt"], "confirmed_deleted")
+
+    def test_畸形条目超10个截断展示(self):
+        extra = {"bad_%d" % i: {"nope": i} for i in range(12)}
+        self._poisoned_manifest(extra=extra)
+        st2 = store_mod.Store(self.data)
+        self.assertIn("… and 4 more", st2.load_error)
+
+    def test_台账写失败时畸形条目留痕现形(self):
+        self._poisoned_manifest()
+        # 阻断台账原子写的临时落点（目录占位 dropped_ledger.json.tmp）
+        os.makedirs(os.path.join(self.data, "dropped_ledger.json.tmp"))
+        st2 = store_mod.Store(self.data)
+        # 身份仍以内存留痕兜底
+        entries = [e for e in st2.dropped_history
+                   if e.get("reason") == "malformed_manifest_entry"]
+        self.assertEqual([e["doc_id"] for e in entries],
+                         ["bad_str", "bad_shape"])
+        self.assertTrue(st2.persist_error)
+        self.assertIn("malformed-entry identities", st2.persist_error)
+        self.assertIn("bad_str", st2.registry_notice()["persist_error"])
+
+
 class 试用闸回归(unittest.TestCase):
     def test_许可签发与在期判定(self):
         tmp = tempfile.mkdtemp()

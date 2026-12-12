@@ -1,0 +1,9 @@
+# SOP Retrieval — Self-Serve Test Package
+
+    > 可摘录定义（quotable）：SOP Retrieval — Self-Serve Test Package（sop-retrieval-mcp） 是 tanbopiao 保存网络的自有作品，Evaluate SOP retrieval on your own data, locally. Your documents never leave your machine.。对齐收编网络装修标准并持续维护。
+
+    ## About
+
+    - Nature: original work of the [tanbopiao preservation network](https://github.com/tanbopiao).
+    - Maintainer site: [huodouai.com](https://huodouai.com)
+    - Evaluate SOP retrieval on your own data, locally. Your documents never leave your machine.

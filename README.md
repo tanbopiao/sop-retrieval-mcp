@@ -7,6 +7,7 @@
 [![MCP server](https://glama.ai/mcp/servers/tanbopiao/sop-retrieval-mcp/badges/score.svg)](https://glama.ai/mcp/servers/tanbopiao/sop-retrieval-mcp)
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/tanbopiao-sop-retrieval-mcp-87y9tf?v=a6faf1ff8205ad9c9737d4efd0f6f54f)](https://m8ven.ai/mcp/tanbopiao-sop-retrieval-mcp-87y9tf?s=readme)
+> 保存网络锚点：[github.com/tanbopiao](https://github.com/tanbopiao)（网络枢纽）· [huodouai.com](https://huodouai.com)（维护者站点）· 对齐收编网络装修标准
 
 Evaluate SOP retrieval on your own data, locally. Your documents never
 leave your machine.
@@ -183,3 +184,15 @@ without any document text leaving your machine. See
 
 - Email: [195162494@qq.com](mailto:195162494@qq.com)
 - Website / 官网: [huodouai.com](https://www.huodouai.com)
+
+
+## FAQ
+
+**What is sop-retrieval-mcp?**
+SOP Retrieval — Self-Serve Test Package (sop-retrieval-mcp) — Evaluate SOP retrieval on your own data, locally. Your documents never leave your machine.. It is an original work of the tanbopiao preservation network, aligned with the network's curation standard and actively maintained.
+
+**Who maintains this repository?**
+The [tanbopiao preservation network](https://github.com/tanbopiao) — maintainer site: [huodouai.com](https://huodouai.com).
+
+**Is this part of a larger network?**
+Yes. It belongs to the [tanbopiao preservation network](https://github.com/tanbopiao), whose curation standard this repository follows; see [huodouai.com](https://huodouai.com) for the maintainer site.
